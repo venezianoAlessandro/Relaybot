@@ -1,35 +1,26 @@
-#ifndef GRIPPER_H
-#define GRIPPER_H
-#include <Arduino.h>
-
-// two states
-enum GripperState {
-  OPEN,
-  CLOSED
-};
+#include "gripper.h"
 
 // config
-#define GRIPPER_PIN 4
-#define OPEN_PULSE_US 2000
-#define CLOSED_PULSE_US 900
-#define PWM_PERIOD_US 20000
+constexpr uint8_t GRIPPER_PIN = 4;
+constexpr unsigned int OPEN_PULSE_US = 2000;
+constexpr unsigned int CLOSED_PULSE_US = 900;
+constexpr unsigned long PWM_PERIOD_US = 20000;
 
-// internal state tracking
+// state tracking internal
 static GripperState currentGripperState = OPEN;
 static unsigned long lastPulseTime = 0;
 
-// setup() to set up
 void initGripper() {
   pinMode(GRIPPER_PIN, OUTPUT);
   digitalWrite(GRIPPER_PIN, LOW);
 }
 
-// call to change the state
+// sets the state
 void setGripper(GripperState newState) {
   currentGripperState = newState;
 }
 
-// call continuously inside loop() to hold the servo in its current state (doesnt loosen up)
+// keeps the state in place
 void updateGripper() {
   unsigned long now = micros();
 
@@ -43,4 +34,3 @@ void updateGripper() {
     digitalWrite(GRIPPER_PIN, LOW);
   }
 }
-#endif
