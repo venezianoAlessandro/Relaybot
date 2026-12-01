@@ -1,4 +1,4 @@
-"""Check the Relaybot Bluetooth link and optionally request one short move."""
+"""Monitor or test Relaybot from a terminal over Bluetooth or USB serial."""
 
 import argparse
 from time import monotonic
@@ -7,6 +7,7 @@ import serial
 
 
 def check_link(port):
+    # The Nano may reset when its USB port opens. Retry the link check briefly.
     deadline = monotonic() + 5
     next_ping = 0
     while monotonic() < deadline:
@@ -18,6 +19,21 @@ def check_link(port):
         if line == b"LINK,RELAYBOT,2":
             return True
     return False
+
+
+def monitor(port):
+    """Print the firmware's complete serial lines without sending commands."""
+    print(f"Listening on {port.port} at 9600 baud. Press Ctrl+C to exit.", flush=True)
+    pending = bytearray()
+    while True:
+        # A read can end halfway through a line, so keep the unfinished part.
+        pending.extend(port.read_until(size=128))
+        lines = pending.split(b"\n")
+        pending[:] = lines.pop()
+        if len(pending) > 1024:
+            pending.clear()
+        for line in lines:
+            print(line.decode("ascii", errors="replace").rstrip("\r"), flush=True)
 
 
 def move_forward(port):
@@ -50,17 +66,26 @@ def move_forward(port):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("port", nargs="?", default="COM7", help="Bluetooth COM port (default: COM7)")
-    parser.add_argument("--move", action="store_true", help="Request one 100 ms forward move")
+    parser.add_argument("port", nargs="?", default="COM7", help="Serial port (default: COM7)")
+    action = parser.add_mutually_exclusive_group()
+    action.add_argument("--monitor", action="store_true",
+                        help="Print live telemetry without sending motor commands")
+    action.add_argument("--move", action="store_true", help="Request one 100 ms forward move")
     args = parser.parse_args()
 
     try:
         with serial.Serial(args.port, 9600, timeout=0.2, write_timeout=1) as port:
+            if args.monitor:
+                # Telemetry can still arrive when the command wire is disconnected.
+                monitor(port)
+                return 0
             if not check_link(port):
                 print("No command reply. With the latest firmware, try moving Bluetooth HT from D0 to D8.")
                 return 1
             print("Command link verified.", flush=True)
             return move_forward(port) if args.move else 0
+    except KeyboardInterrupt:
+        return 0
     except (OSError, ValueError) as error:
         print(f"Serial error on {args.port}: {error}")
         return 1

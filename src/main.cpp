@@ -1,21 +1,27 @@
 #include <Arduino.h>
 #include "Bluetooth.h"
 
+// Shared variables can change inside an interrupt. This guard lets the main
+// loop copy or update them without an interrupt splitting a multibyte access.
 class InterruptGuard {
 public:
     InterruptGuard() : savedStatus(SREG) {
+        // SREG contains the interrupt-enable bit as it was on entry.
         noInterrupts();
     }
 
     ~InterruptGuard() {
+        // Keep memory accesses in the guarded block before restoring interrupts.
         asm volatile("" ::: "memory");
         SREG = savedStatus;
     }
 
 private:
+    // Restore the old state even if the caller already had interrupts disabled.
     const byte savedStatus;
 };
 
+// Wiring for the Nano. Bluetooth receive is configured in Bluetooth.h.
 const byte SERVO_PIN = 13;
 const byte TRIGGER_PIN = 2;
 const byte ECHO_PIN = 12;
@@ -24,11 +30,13 @@ const byte RIGHT_ENCODER = 11;
 // Sensor D1..D8 connect to Nano A0..A7, left to right.
 const byte LINE_PINS[] = {A0, A1, A2, A3, A4, A5, A6, A7};
 const bool LINE_BLACK_HIGH = true;
+// Higher contrast thresholds reject intermediate values caused by shadows.
 const int LINE_BLACK_HIGH_THRESHOLD = 700;
 const int LINE_BLACK_LOW_THRESHOLD = 323;
 const byte LINE_CONFIRM_SAMPLES = 3;
 const unsigned long LINE_SAMPLE_MS = 15;
 const unsigned long LINE_LOSS_MS = 60;
+// Per-wheel pulse filter. One wheel cannot suppress pulses on the other wheel.
 const unsigned long ENCODER_DEBOUNCE_US = 300;
 const unsigned long ENCODER_REPORT_INTERVAL_MS = 200;
 // Motor driver pins from the original Bluetooth control sketch.
@@ -37,6 +45,7 @@ const byte RIGHT_BACKWARD = 5;
 const byte LEFT_FORWARD = 6;
 const byte LEFT_BACKWARD = 9;
 const unsigned long JOG_MS = 100;
+// Long travel consists of short bursts with a fresh center check between them.
 const unsigned long ENTRY_PULSE_MS = 180;
 const byte ENTRY_MAX_PULSES = 8;
 // Half of a 29.5 cm cell plus a 5 cm starting offset outside the maze.
@@ -52,9 +61,11 @@ const byte MOTOR_START_PWM = 255;
 const byte RIGHT_CRUISE_PWM = 170;
 const byte LEFT_FORWARD_PWM = 225;
 const unsigned long SENSOR_SETTLE_MS = 350;
+// Forward and turning clearance are independent of the side steering threshold.
 const float MIN_FRONT_CLEARANCE_CM = 20.0f;
 const float MIN_TURN_CLEARANCE_CM = 20.0f;
 const int FRONT_ANGLE = 90;
+// Return to center between sides so the servo never jumps directly side to side.
 const int SCAN_ANGLES[] = {0, FRONT_ANGLE, 180, FRONT_ANGLE};
 // Pulse widths for the three physical headings. Tune each side independently.
 const int SERVO_0_US = 600;
@@ -62,6 +73,7 @@ const int SERVO_CENTER_US = 1500;
 const int SERVO_180_US = 2400;
 const unsigned long PING_INTERVAL_MS = 80;
 const unsigned long LIVE_PING_INTERVAL_MS = 60;
+// A recent side echo can adjust steering while the sensor is pointing ahead.
 const unsigned long SIDE_READING_MAX_AGE_MS = 2500;
 const float SIDE_CORRECTION_CM = 7.0f;
 const unsigned long ECHO_TIMEOUT_US = 24000;
@@ -73,12 +85,18 @@ byte sampleCount = 0;
 float samples[3];
 unsigned long aimedAt = 0;
 unsigned long lastPing = 0;
+// The main loop advances this state without waiting for a full motor pulse.
+// Checking states hold the motors off. Starting is the short motor boost.
 enum class Motion { Idle, Checking, CheckingTurn, Starting, Moving, Turning };
+// Typical forward command: Idle -> Checking -> Starting -> Moving -> Idle.
+// Entrance and cell travel repeat the check between bursts until they finish.
 Motion motion = Motion::Idle;
 unsigned long motionStarted = 0;
 unsigned long turnDuration = 0;
 int requestedTurn = 0;
 bool turnSideChecked = false;
+// Both entrance travel and full-cell travel estimate progress from a front echo.
+// Only the entrance command also requires the black strip.
 bool entering = false;
 bool entryNeedsLine = false;
 byte entryPulses = 0;
@@ -103,28 +121,36 @@ float rightWallCm = -1;
 unsigned long leftWallAt = 0;
 unsigned long rightWallAt = 0;
 
+// During motion, the interrupt timestamps the echo edges so the main loop can
+// keep checking motor deadlines and Bluetooth without blocking on pulseIn().
 enum class EchoState : byte { Idle, WaitingRise, WaitingFall, Ready };
 volatile EchoState liveEcho = EchoState::Idle;
 volatile unsigned long echoRise = 0;
 volatile unsigned long echoWidth = 0;
 unsigned long livePingAt = 0;
 
-// The wheel encoders on D10 and D11 share the Port B pin-change interrupt.
+// Port B receives D8 Bluetooth edges, D10/D11 encoder edges, and D12 echo edges.
+// The D12 interrupt is enabled only during live clearance measurements.
 const byte ENCODER_MASK = _BV(PB2) | _BV(PB3);
 ISR(PCINT0_vect) {
+    // Save the timer immediately so Bluetooth can sample from the start edge.
     const byte edgeTick = TCNT0;
     const byte previousPins = lastPortBPins;
     const byte pins = PINB;
     lastPortBPins = pins;
+    // The XOR selects changed bits. D12 is PB4 on the Nano.
     if ((pins ^ previousPins) & _BV(PB4)) {
         if (liveEcho == EchoState::WaitingRise && (pins & _BV(PB4))) {
             echoRise = micros();
             liveEcho = EchoState::WaitingFall;
         } else if (liveEcho == EchoState::WaitingFall && !(pins & _BV(PB4))) {
+            // Write the full duration before telling the main loop it is ready.
             echoWidth = micros() - echoRise;
             liveEcho = EchoState::Ready;
         }
     }
+    // Keep only encoder pins that went from low to high. Falling edges
+    // update the pin snapshot but do not add another tick.
     const byte rising = (pins & ~previousPins) & ENCODER_MASK;
     if (rising) {
         const unsigned long now = micros();
@@ -144,14 +170,17 @@ struct EncoderTicks {
     uint32_t left;
     uint32_t right;
 };
+// Saved before energizing the motors, then subtracted from the final counts.
 EncoderTicks moveStartTicks;
 
 EncoderTicks readEncoderTicks() {
+    // Both counts belong to the same snapshot. AVR reads a 32-bit value in parts.
     const InterruptGuard guard;
     return {leftEncoderTicks, rightEncoderTicks};
 }
 
 void reportEncoderTicks() {
+    // The same newline-delimited telemetry works in a serial console or an app.
     const EncoderTicks ticks = readEncoderTicks();
     Serial.print(F("ENC,"));
     Serial.print(ticks.left);
@@ -160,6 +189,7 @@ void reportEncoderTicks() {
 }
 
 uint16_t servoPulseTicks(int angle) {
+    // Interpolate each half independently so adjusting one side preserves center.
     const int pulseUs = angle <= FRONT_ANGLE ?
         map(angle, 0, FRONT_ANGLE, SERVO_0_US, SERVO_CENTER_US) :
         map(angle, FRONT_ANGLE, 180, SERVO_CENTER_US, SERVO_180_US);
@@ -179,6 +209,7 @@ ISR(TIMER1_COMPB_vect) {
 }
 
 void startServoTimer() {
+    // Timer1 runs a 20 ms frame. Compare A raises D13 and compare B lowers it.
     const InterruptGuard guard;
     TCCR1A = 0;
     TCCR1B = 0;
@@ -192,6 +223,7 @@ void startServoTimer() {
 }
 
 void aimRadar(int angle) {
+    // Report the requested angle. The servo itself provides no position feedback.
     radarAngle = angle;
     const uint16_t pulseTicks = servoPulseTicks(radarAngle);
     const InterruptGuard guard;
@@ -199,6 +231,7 @@ void aimRadar(int angle) {
 }
 
 void startScanAt(int angle) {
+    // Changing direction invalidates the previous group of ultrasonic samples.
     aimRadar(angle);
     aimedAt = millis();
     sampleCount = 0;
@@ -206,15 +239,18 @@ void startScanAt(int angle) {
 
 // Returns the distance in centimeters, or -1 if no echo is received.
 float measureDistance() {
+    // Stationary measurements can wait for an echo. Live measurements use the ISR.
     digitalWrite(TRIGGER_PIN, HIGH);
     delayMicroseconds(10);
     digitalWrite(TRIGGER_PIN, LOW);
     const unsigned long echoUs = pulseIn(ECHO_PIN, HIGH, ECHO_TIMEOUT_US);
 
+    // The pulse measures the sound's round trip, so use half the speed of sound.
     return echoUs == 0 ? -1.0f : echoUs * 0.01715f;
 }
 
 void printRadarReading(float distanceCm) {
+    // RADAR uses a commanded angle and centimeters, or NO_ECHO on failure.
     Serial.print(F("RADAR,"));
     Serial.print(radarAngle);
     Serial.print(',');
@@ -226,6 +262,7 @@ void printRadarReading(float distanceCm) {
 }
 
 void readLine() {
+    // Calculate the average position of the active channels around the center.
     byte hits = 0;
     byte candidate = 0;
     byte first = 8;
@@ -239,6 +276,7 @@ void readLine() {
             candidate |= 1U << i;
             first = min(first, i);
             last = i;
+            // Channel positions run from -7 on the left to +7 on the right.
             total += 2 * static_cast<int>(i) - 7;
             ++hits;
         }
@@ -252,6 +290,7 @@ void readLine() {
         return;
     }
     const int error = total * 10 / hits;
+    // Reject sudden jumps larger than one sensor position during confirmation.
     lineConfirmations = abs(error - previousLineError) <= 20 ?
         min(LINE_CONFIRM_SAMPLES, static_cast<byte>(lineConfirmations + 1)) : 1;
     previousLineError = error;
@@ -263,29 +302,37 @@ void readLine() {
 }
 
 void driveForwardOnLine() {
+    // The startup boost helps both motors overcome static friction.
     const bool starting = motion == Motion::Starting;
     const int left = starting ? MOTOR_START_PWM : LEFT_FORWARD_PWM;
     const int right = starting ? MOTOR_START_PWM : RIGHT_CRUISE_PWM;
     const unsigned long now = millis();
     int wallCorrection = 0;
+    // A close left wall increases the left duty cycle to steer right.
+    // The right wall contributes the opposite correction.
     if (leftWallCm > 0 && now - leftWallAt <= SIDE_READING_MAX_AGE_MS) {
         wallCorrection += max(0.0f, SIDE_CORRECTION_CM - leftWallCm) * 4;
     }
     if (rightWallCm > 0 && now - rightWallAt <= SIDE_READING_MAX_AGE_MS) {
         wallCorrection -= max(0.0f, SIDE_CORRECTION_CM - rightWallCm) * 4;
     }
+    // A confirmed strip provides the heading reference. Side echoes provide
+    // a smaller correction when the floor has no visible line.
     const int correction = lineVisible ? lineError : constrain(wallCorrection, -24, 24);
+    // Clamp the adjusted duty cycle to the range accepted by analogWrite().
     analogWrite(LEFT_FORWARD, constrain(left + correction, 0, 255));
     analogWrite(RIGHT_FORWARD, constrain(right - correction, 0, 255));
 }
 
 void clearLiveEcho() {
+    // Update the echo mask and its state together with interrupts paused.
     const InterruptGuard guard;
-    PCMSK0 &= ~_BV(PCINT4);
-    liveEcho = EchoState::Idle;
+    PCMSK0 &= ~_BV(PCINT4);      // Mask D12 only. Keep the other Port B inputs enabled.
+    liveEcho = EchoState::Idle;  // End the current ping and allow a fresh one later.
 }
 
 void stopMotorOutputs() {
+    // Clear both directions so the next command can choose direction safely.
     analogWrite(RIGHT_FORWARD, 0);
     analogWrite(LEFT_FORWARD, 0);
     digitalWrite(RIGHT_BACKWARD, LOW);
@@ -294,17 +341,20 @@ void stopMotorOutputs() {
 }
 
 void checkMovingClearance() {
+    // Check the direction in which the servo is currently pointing.
     if (motion != Motion::Starting && motion != Motion::Moving && motion != Motion::Turning) {
         return;
     }
     const EchoState state = liveEcho;
     if (state == EchoState::Idle) {
+        // Reuse the last stationary ping timestamp to space all pings apart.
         const unsigned long now = millis();
         if (now - lastPing < LIVE_PING_INTERVAL_MS) {
             return;
         }
         {
             const InterruptGuard guard;
+            // Snapshot D12 before arming the edge detector for this ping.
             lastPortBPins = (lastPortBPins & ~_BV(PB4)) | (PINB & _BV(PB4));
             liveEcho = EchoState::WaitingRise;
             PCMSK0 |= _BV(PCINT4);
@@ -316,6 +366,7 @@ void checkMovingClearance() {
         digitalWrite(TRIGGER_PIN, LOW);
         return;
     }
+    // Return to the main loop while waiting for the echo or its deadline.
     if (state != EchoState::Ready && micros() - livePingAt < ECHO_TIMEOUT_US) {
         return;
     }
@@ -331,6 +382,7 @@ void checkMovingClearance() {
     }
 
     stopMotorOutputs();
+    // A close wall or missing echo ends the current command immediately.
     entering = false;
     motion = Motion::Idle;
     startScanAt(SCAN_ANGLES[scanIndex]);
@@ -342,6 +394,7 @@ void checkMovingClearance() {
     }
 }
 void setup() {
+    // Initialize the shared interrupt before starting the servo and scan.
     pinMode(LEFT_ENCODER, INPUT_PULLUP);
     pinMode(RIGHT_ENCODER, INPUT_PULLUP);
     Bluetooth::begin();
@@ -375,8 +428,10 @@ void checkFrontAndMove(float distanceCm) {
     motion = Motion::Idle;
     if (entering && distanceCm >= 0) {
         if (entryPulses == 0) {
+            // Capture the reference distance before sending the first motor pulse.
             entryStartDistance = entryLastDistance = distanceCm;
         } else {
+            // A sudden change can mean the sensor switched to a different wall.
             const float step = entryLastDistance - distanceCm;
             if (step < -2.0f || step > 12.0f) {
                 entering = false;
@@ -385,6 +440,8 @@ void checkFrontAndMove(float distanceCm) {
             }
             entryLastDistance = distanceCm;
         }
+        // This is a relative distance estimate. It assumes the same surface
+        // remains in front of the sensor as the robot approaches it.
         const float traveled = entryStartDistance - distanceCm;
         Serial.print(F("ENTRY,PROGRESS,"));
         Serial.println(traveled, 1);
@@ -395,6 +452,7 @@ void checkFrontAndMove(float distanceCm) {
             return;
         }
         if (entryPulses >= ENTRY_MAX_PULSES) {
+            // Bound the attempt even if the measured distance barely changes.
             entering = false;
             Serial.println(F("ENTRY,LIMIT"));
             return;
@@ -412,6 +470,7 @@ void checkFrontAndMove(float distanceCm) {
             ++entryPulses;
         }
         Serial.println(F("MOVE,START"));
+        // Capture both counters together before either motor turns.
         moveStartTicks = readEncoderTicks();
         motionStarted = millis();
         motion = Motion::Starting;
@@ -420,6 +479,7 @@ void checkFrontAndMove(float distanceCm) {
 }
 
 void updateMotors(unsigned long now) {
+    // The motion deadline still applies while a live echo is pending.
     if (motion != Motion::Starting && motion != Motion::Moving && motion != Motion::Turning) {
         return;
     }
@@ -429,6 +489,7 @@ void updateMotors(unsigned long now) {
     if (elapsed >= duration) {
         stopMotorOutputs();
         if (entering) {
+            // Stop the motors and measure before authorizing another burst.
             motion = Motion::Checking;
             startScanAt(FRONT_ANGLE);
             return;
@@ -436,6 +497,7 @@ void updateMotors(unsigned long now) {
         const EncoderTicks endTicks = readEncoderTicks();
         motion = Motion::Idle;
         startScanAt(SCAN_ANGLES[scanIndex]);
+        // JOG reports ticks for this pulse. ENC reports cumulative ticks.
         Serial.print(F("JOG,"));
         Serial.print(endTicks.left - moveStartTicks.left);
         Serial.print(',');
@@ -454,6 +516,7 @@ void startTurn(int command) {
     turnDuration = command == 'U' ? U_TURN_MS : (left ? TURN_LEFT_MS : TURN_RIGHT_MS);
     motionStarted = millis();
     motion = Motion::Turning;
+    // Side readings from the old heading no longer describe the current sides.
     leftWallCm = rightWallCm = -1;
     // D9 shares Timer1 with the servo, so drive it as an on/off output.
     digitalWrite(left ? LEFT_BACKWARD : RIGHT_BACKWARD, HIGH);
@@ -461,6 +524,8 @@ void startTurn(int command) {
 }
 
 void handleCommand() {
+    // P checks the link, X stops, G jogs, E enters, and N crosses one cell.
+    // L and R request quarter turns. U requests a half turn.
     const int command = Bluetooth::read();
     if (command == 'P') {
         Serial.println(F("LINK,RELAYBOT,2"));
@@ -488,6 +553,7 @@ void handleCommand() {
 }
 
 void updateLine(unsigned long now) {
+    // Keep tracking the strip even while the robot is between motor bursts.
     if (now - lastLineSample < LINE_SAMPLE_MS) {
         return;
     }
@@ -500,10 +566,12 @@ void updateLine(unsigned long now) {
         }
     }
 
+    // Turn commands set their own motor outputs. Only steer forward here.
     if (motion != Motion::Starting && motion != Motion::Moving) {
         return;
     }
     if (entering && entryNeedsLine && entrySawLine && now - lastSeenLine >= LINE_LOSS_MS) {
+        // Allow a short gap in detection, then stop if the entrance strip stays lost.
         stopMotorOutputs();
         entering = false;
         motion = Motion::Idle;
@@ -515,6 +583,7 @@ void updateLine(unsigned long now) {
 }
 
 void updateScan(unsigned long now) {
+    // First wait for the servo to settle, then collect three separated pings.
     if (now - aimedAt < SENSOR_SETTLE_MS || now - lastPing < PING_INTERVAL_MS) {
         return;
     }
@@ -538,8 +607,11 @@ void updateScan(unsigned long now) {
     }
 
     const float nextClosest = valid == 3 ? total - lowest - highest : highest;
+    // Compare the two closest returns. Agreement gives the clearance checks a
+    // usable estimate while still treating an isolated close return cautiously.
     const bool dependable = valid >= 2 && nextClosest - lowest <= max(3.0f, lowest * 0.12f);
     if (motion == Motion::CheckingTurn) {
+        // Check the turn-side diagonal first, followed by the direct side.
         if (!dependable || lowest < MIN_TURN_CLEARANCE_CM) {
             motion = Motion::Idle;
             if (dependable) {
@@ -594,6 +666,7 @@ void updateScan(unsigned long now) {
 }
 
 void loop() {
+    // Run the stop checks before processing new commands or reporting sensors.
     const unsigned long now = millis();
     checkMovingClearance();
     updateMotors(now);
