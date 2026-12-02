@@ -6,24 +6,24 @@
 const int SENSOR_COUNT = 8;
 
 int lineSensors[SENSOR_COUNT] = {
-    A7, A6, A5, A4, A3, A2, A1, A0
+  A7, A6, A5, A4, A3, A2, A1, A0
 };
 
 // Sensor weights: left to right
-int sensorWeights[SENSOR_COUNT] = {
-    -7, -5, -3, -1, 1, 3, 5, 7
+int sensorWeights[SENSOR_COUNT] = {  // feedback: check for strange behavior and increase the values
+  -7, -5, -3, -1, 1, 3, 5, 7
 };
 
 // Individual sensor thresholds
 int thresholds[SENSOR_COUNT] = {
-    645,  // A7
-    694,  // A6
-    654,  // A5
-    632,  // A4
-    587,  // A3
-    606,  // A2
-    535,  // A1
-    510   // A0
+  645,  // A7
+  694,  // A6
+  654,  // A5
+  632,  // A4
+  587,  // A3
+  606,  // A2
+  535,  // A1
+  510   // A0
 };
 
 int sensorValues[SENSOR_COUNT];
@@ -33,33 +33,32 @@ int sensorStates[SENSOR_COUNT];
 // ULTRASONIC SENSOR (HC-SR04)
 // =====================================
 
-const int TRIG_PIN = 13;
-const int ECHO_PIN = 12;
+const int TRIG_PIN = 12;
+const int ECHO_PIN = 13;
 
-const int OBSTACLE_DISTANCE = 10; // Distance in cm
+const int OBSTACLE_DISTANCE = 10;  // Distance in cm
 
 // =====================================
 // OBSTACLE AVOIDANCE SETTINGS
 // =====================================
 
 // Movement durations (milliseconds)
-const unsigned long AVOID_STOP_TIME = 150;
-const unsigned long AVOID_CURVE_LEFT_TIME = 1550; // used to be 400
-const unsigned long AVOID_FORWARD_TIME = 800; // 650 og
-const unsigned long AVOID_CURVE_RIGHT_TIME = 1700; // used ti be 450
+const unsigned long AVOID_STOP_TIME = 200;
+const unsigned long AVOID_CURVE_LEFT_TIME = 1000;   // used to be 400
+const unsigned long AVOID_FORWARD_TIME = 800;       // 650 og
+const unsigned long AVOID_CURVE_RIGHT_TIME = 1100;  // used ti be 450
 
 // Speed multiplier relative to calibrated base speeds (1.0 = 100%)
 const float AVOID_SPEED_SCALE = 1.0;
 
 // Avoidance states
-enum AvoidState
-{
-    NOT_AVOIDING,
-    AVOID_STOP,
-    AVOID_CURVE_LEFT,
-    AVOID_FORWARD,
-    AVOID_CURVE_RIGHT,
-    AVOID_FIND_LINE
+enum AvoidState {
+  NOT_AVOIDING,
+  AVOID_STOP,
+  AVOID_CURVE_LEFT,
+  AVOID_FORWARD,
+  AVOID_CURVE_RIGHT,
+  AVOID_FIND_LINE
 };
 
 AvoidState avoidState = NOT_AVOIDING;
@@ -76,8 +75,8 @@ const byte LEFT_FORWARD = 6;
 const byte LEFT_BACKWARD = 9;
 
 // Calibrated motor speeds
-const int RIGHT_BASE_SPEED = 170;
-const int LEFT_BASE_SPEED = 225;
+const int RIGHT_BASE_SPEED = 160;  // 170 OG
+const int LEFT_BASE_SPEED = 235;   // 225 OG
 
 // =====================================
 // STEERING SETTINGS
@@ -153,514 +152,437 @@ bool reverseFinished = false;
 // MOTOR CONTROL
 // =====================================
 
-void setMotor(byte forwardPin, byte backwardPin, int speed)
-{
-    speed = constrain(speed, -MAX_SPEED, MAX_SPEED);
+void setMotor(byte forwardPin, byte backwardPin, int speed) {
+  speed = constrain(speed, -MAX_SPEED, MAX_SPEED);
 
-    if (speed > 0)
-    {
-        analogWrite(forwardPin, speed);
-        analogWrite(backwardPin, 0);
-    }
-    else if (speed < 0)
-    {
-        analogWrite(forwardPin, 0);
-        analogWrite(backwardPin, -speed);
-    }
-    else
-    {
-        analogWrite(forwardPin, 0);
-        analogWrite(backwardPin, 0);
-    }
+  if (speed > 0) {
+    analogWrite(forwardPin, speed);
+    analogWrite(backwardPin, 0);
+  } else if (speed < 0) {
+    analogWrite(forwardPin, 0);
+    analogWrite(backwardPin, -speed);
+  } else {
+    analogWrite(forwardPin, 0);
+    analogWrite(backwardPin, 0);
+  }
 }
 
-void stopMotors()
-{
-    setMotor(RIGHT_FORWARD, RIGHT_BACKWARD, 0);
-    setMotor(LEFT_FORWARD, LEFT_BACKWARD, 0);
+void stopMotors() {
+  setMotor(RIGHT_FORWARD, RIGHT_BACKWARD, 0);
+  setMotor(LEFT_FORWARD, LEFT_BACKWARD, 0);
 }
 
 // =====================================
 // READ ULTRASONIC SENSOR
 // =====================================
 
-int readDistance()
-{
-    digitalWrite(TRIG_PIN, LOW);
-    delayMicroseconds(2);
+int readDistance() {
+  digitalWrite(TRIG_PIN, LOW);
+  delayMicroseconds(2);
 
-    digitalWrite(TRIG_PIN, HIGH);
-    delayMicroseconds(10);
+  digitalWrite(TRIG_PIN, HIGH);
+  delayMicroseconds(10);
 
-    digitalWrite(TRIG_PIN, LOW);
+  digitalWrite(TRIG_PIN, LOW);
 
-    long duration = pulseIn(ECHO_PIN, HIGH, 25000);
+  long duration = pulseIn(ECHO_PIN, HIGH, 25000);
 
-    // No echo received
-    if (duration == 0)
-    {
-        return 999;
-    }
+  // No echo received
+  if (duration == 0) {
+    return 999;
+  }
 
-    int distance = duration * 0.0343 / 2;
+  int distance = duration * 0.0343 / 2;
 
-    return distance;
+  return distance;
 }
 
 // =====================================
 // OBSTACLE AVOIDANCE
 // =====================================
 
-void avoidObstacle()
-{
-    unsigned long currentTime = millis();
+void avoidObstacle() {
+  unsigned long currentTime = millis();
 
-    int rightNormal = RIGHT_BASE_SPEED * AVOID_SPEED_SCALE;
-    int leftNormal = LEFT_BASE_SPEED * AVOID_SPEED_SCALE;
+  int rightNormal = RIGHT_BASE_SPEED * AVOID_SPEED_SCALE;
+  int leftNormal = LEFT_BASE_SPEED * AVOID_SPEED_SCALE;
 
-    switch (avoidState)
-    {
-        // 1. Stop before going around the object
-        case AVOID_STOP:
+  switch (avoidState) {
+    // 1. Stop before going around the object
+    case AVOID_STOP:
 
-            stopMotors();
+      stopMotors();
 
-            if (currentTime - avoidStartTime >= AVOID_STOP_TIME)
-            {
-                avoidState = AVOID_CURVE_LEFT;
-                avoidStartTime = currentTime;
-            }
+      if (currentTime - avoidStartTime >= AVOID_STOP_TIME) {
+        avoidState = AVOID_CURVE_LEFT;
+        avoidStartTime = currentTime;
+      }
 
-            break;
+      break;
 
-        // 2. Curve left around the object
-        case AVOID_CURVE_LEFT:
+    // 2. Curve left around the object
+    case AVOID_CURVE_LEFT:
 
-            setMotor(
-                RIGHT_FORWARD,
-                RIGHT_BACKWARD,
-                rightNormal
-            );
+      setMotor(
+        RIGHT_FORWARD,
+        RIGHT_BACKWARD,
+        rightNormal);
 
-            setMotor(
-                LEFT_FORWARD,
-                LEFT_BACKWARD,
-                leftNormal / 2
-            );
+      setMotor(
+        LEFT_FORWARD,
+        LEFT_BACKWARD,
+        leftNormal / 2);
 
-            if (currentTime - avoidStartTime >= AVOID_CURVE_LEFT_TIME)
-            {
-                avoidState = AVOID_FORWARD;
-                avoidStartTime = currentTime;
-            }
+      if (currentTime - avoidStartTime >= AVOID_CURVE_LEFT_TIME) {
+        avoidState = AVOID_FORWARD;
+        avoidStartTime = currentTime;
+      }
 
-            break;
+      break;
 
-        // 3. Drive straight past the object using calibrated speeds
-        case AVOID_FORWARD:
+    // 3. Drive straight past the object using calibrated speeds
+    case AVOID_FORWARD:
 
-            setMotor(
-                RIGHT_FORWARD,
-                RIGHT_BACKWARD,
-                rightNormal
-            );
+      setMotor(
+        RIGHT_FORWARD,
+        RIGHT_BACKWARD,
+        rightNormal);
 
-            setMotor(
-                LEFT_FORWARD,
-                LEFT_BACKWARD,
-                leftNormal
-            );
+      setMotor(
+        LEFT_FORWARD,
+        LEFT_BACKWARD,
+        leftNormal);
 
-            if (currentTime - avoidStartTime >= AVOID_FORWARD_TIME)
-            {
-                avoidState = AVOID_CURVE_RIGHT;
-                avoidStartTime = currentTime;
-            }
+      if (currentTime - avoidStartTime >= AVOID_FORWARD_TIME) {
+        avoidState = AVOID_CURVE_RIGHT;
+        avoidStartTime = currentTime;
+      }
 
-            break;
+      break;
 
-        // 4. Curve right back towards the original line
-        case AVOID_CURVE_RIGHT:
+    // 4. Curve right back towards the original line
+    case AVOID_CURVE_RIGHT:
 
-            setMotor(
-                RIGHT_FORWARD,
-                RIGHT_BACKWARD,
-                rightNormal / 2
-            );
+      setMotor(
+        RIGHT_FORWARD,
+        RIGHT_BACKWARD,
+        rightNormal / 2);
 
-            setMotor(
-                LEFT_FORWARD,
-                LEFT_BACKWARD,
-                leftNormal
-            );
+      setMotor(
+        LEFT_FORWARD,
+        LEFT_BACKWARD,
+        leftNormal);
 
-            if (currentTime - avoidStartTime >= AVOID_CURVE_RIGHT_TIME)
-            {
-                avoidState = AVOID_FIND_LINE;
-                avoidStartTime = currentTime;
-            }
+      if (currentTime - avoidStartTime >= AVOID_CURVE_RIGHT_TIME) {
+        avoidState = AVOID_FIND_LINE;
+        avoidStartTime = currentTime;
+      }
 
-            break;
+      break;
 
-        // 5. Angle gently right/forward until the black line is hit
-        case AVOID_FIND_LINE:
+    // 5. Angle gently right/forward until the black line is hit
+    case AVOID_FIND_LINE:
 
-            readSensors();
+      readSensors();
 
-            linePosition = calculatePosition();
+      linePosition = calculatePosition();
 
-            // Black line found!
-            if (linePosition != 999 && !allSensorsBlack())
-            {
-                avoidState = NOT_AVOIDING;
+      // Black line found!
+      if (linePosition != 999 && !allSensorsBlack()) {
+        avoidState = NOT_AVOIDING;
 
-                lostLineTime = 0;
-                lastLineDirection = -1; // Bias left turn onto the line
+        lostLineTime = 0;
+        lastLineDirection = -1;  // Bias left turn onto the line
 
-                followLine();
-            }
-            else
-            {
-                // Drive forward with a slight right bias to re-intersect the line
-                setMotor(
-                    RIGHT_FORWARD,
-                    RIGHT_BACKWARD,
-                    rightNormal * 0.75
-                );
+        followLine();
+      } else {
+        // Drive forward with a slight right bias to re-intersect the line
+        setMotor(
+          RIGHT_FORWARD,
+          RIGHT_BACKWARD,
+          rightNormal * 0.75);
 
-                setMotor(
-                    LEFT_FORWARD,
-                    LEFT_BACKWARD,
-                    leftNormal
-                );
-            }
+        setMotor(
+          LEFT_FORWARD,
+          LEFT_BACKWARD,
+          leftNormal);
+      }
 
-            break;
+      break;
 
-        default:
-            break;
-    }
+    default:
+      break;
+  }
 }
 
 // =====================================
 // READ SENSORS
 // =====================================
 
-void readSensors()
-{
-    for (int i = 0; i < SENSOR_COUNT; i++)
-    {
-        sensorValues[i] = analogRead(lineSensors[i]);
+void readSensors() {
+  for (int i = 0; i < SENSOR_COUNT; i++) {
+    sensorValues[i] = analogRead(lineSensors[i]);
 
-        sensorStates[i] =
-            sensorValues[i] > thresholds[i] ? 1 : 0;
-    }
+    sensorStates[i] =
+      sensorValues[i] > thresholds[i] ? 1 : 0;
+  }
 }
 
 // =====================================
 // CALCULATE LINE POSITION
 // =====================================
 
-float calculatePosition()
-{
-    int total = 0;
-    int activeSensors = 0;
+float calculatePosition() {
+  int total = 0;
+  int activeSensors = 0;
 
-    for (int i = 0; i < SENSOR_COUNT; i++)
-    {
-        if (sensorStates[i] == 1)
-        {
-            total += sensorWeights[i];
-            activeSensors++;
-        }
+  for (int i = 0; i < SENSOR_COUNT; i++) {
+    if (sensorStates[i] == 1) {
+      total += sensorWeights[i];
+      activeSensors++;
     }
+  }
 
-    // No black detected
-    if (activeSensors == 0)
-    {
-        return 999;
-    }
+  // No black detected
+  if (activeSensors == 0) {
+    return 999;
+  }
 
-    // All black: treat as a marker
-    if (activeSensors == SENSOR_COUNT)
-    {
-        return CENTER_OFFSET;
-    }
+  // All black: treat as a marker
+  if (activeSensors == SENSOR_COUNT) {
+    return CENTER_OFFSET;
+  }
 
-    return (float)total / activeSensors;
+  return (float)total / activeSensors;
 }
 
 // =====================================
 // FOLLOW LINE
 // =====================================
 
-void followLine()
-{
-    error = linePosition - CENTER_OFFSET;
+void followLine() {
+  error = linePosition - CENTER_OFFSET;
 
-    // Detect a sharp turn
-    if (error <= -2.0 || error >= 2.0)
-    {
-        sharpTurnUntil = millis() + SHARP_SENSITIVITY_TIME;
-    }
+  // Detect a sharp turn
+  if (error <= -2.0 || error >= 2.0) {
+    sharpTurnUntil = millis() + SHARP_SENSITIVITY_TIME;
+  }
 
-    // Check whether sharp-turn mode is active
-    bool sharpMode = (long)(sharpTurnUntil - millis()) > 0;
+  // Check whether sharp-turn mode is active
+  bool sharpMode = (long)(sharpTurnUntil - millis()) > 0;
 
-    // React faster during sharp turns
-    float filterStrength = sharpMode
-        ? SHARP_FILTER_STRENGTH
-        : FILTER_STRENGTH;
+  // React faster during sharp turns
+  float filterStrength = sharpMode
+                           ? SHARP_FILTER_STRENGTH
+                           : FILTER_STRENGTH;
 
-    filteredError += filterStrength *
-                     (error - filteredError);
+  filteredError += filterStrength * (error - filteredError);
 
-    // Stronger steering during sharp turns
-    float steeringStrength = sharpMode
-        ? SHARP_KP
-        : Kp;
+  // Stronger steering during sharp turns
+  float steeringStrength = sharpMode
+                             ? SHARP_KP
+                             : Kp;
 
-    correction = steeringStrength * filteredError;
+  correction = steeringStrength * filteredError;
 
-    // Extra correction for right turns
-    if (filteredError > 2.0)
-    {
-        correction *= 1.25;
-    }
+  // Extra correction for right turns
+  if (filteredError > 2.0) {
+    correction *= 1.25;
+  }
 
-    // Remember the last direction
-    if (filteredError < -0.5)
-    {
-        lastLineDirection = -1;
-    }
-    else if (filteredError > 0.5)
-    {
-        lastLineDirection = 1;
-    }
+  // Remember the last direction
+  if (filteredError < -0.5) {
+    lastLineDirection = -1;
+  } else if (filteredError > 0.5) {
+    lastLineDirection = 1;
+  }
 
-    // Speed boost only on straight sections
-    int boost = 0;
+  // Speed boost only on straight sections
+  int boost = 0;
 
-    if (filteredError > -1.0 &&
-        filteredError < 1.0 &&
-        !sharpMode)
-    {
-        boost = STRAIGHT_BOOST;
-    }
+  if (filteredError > -1.0 && filteredError < 1.0 && !sharpMode) {
+    boost = STRAIGHT_BOOST;
+  }
 
-    // Calculate motor speeds
-    rightMotorSpeed =
-        RIGHT_BASE_SPEED + boost - correction;
+  // Calculate motor speeds
+  rightMotorSpeed =
+    RIGHT_BASE_SPEED + boost - correction;
 
-    leftMotorSpeed =
-        LEFT_BASE_SPEED + boost + correction;
+  leftMotorSpeed =
+    LEFT_BASE_SPEED + boost + correction;
 
-    // Allow tighter turns without reversing
-    rightMotorSpeed = constrain(
-        rightMotorSpeed, MIN_SPEED, MAX_SPEED
-    );
+  // Allow tighter turns without reversing
+  rightMotorSpeed = constrain(
+    rightMotorSpeed, MIN_SPEED, MAX_SPEED);
 
-    leftMotorSpeed = constrain(
-        leftMotorSpeed, MIN_SPEED, MAX_SPEED
-    );
+  leftMotorSpeed = constrain(
+    leftMotorSpeed, MIN_SPEED, MAX_SPEED);
 
-    setMotor(
-        RIGHT_FORWARD,
-        RIGHT_BACKWARD,
-        rightMotorSpeed
-    );
+  setMotor(
+    RIGHT_FORWARD,
+    RIGHT_BACKWARD,
+    rightMotorSpeed);
 
-    setMotor(
-        LEFT_FORWARD,
-        LEFT_BACKWARD,
-        leftMotorSpeed
-    );
+  setMotor(
+    LEFT_FORWARD,
+    LEFT_BACKWARD,
+    leftMotorSpeed);
 }
 
 // =====================================
 // RECOVER LOST LINE
 // =====================================
 
-void recoverLine()
-{
-    if (lostLineTime == 0)
-    {
-        lostLineTime = millis();
-    }
+void recoverLine() {
+  if (lostLineTime == 0) {
+    lostLineTime = millis();
+  }
 
-    // Briefly continue previous movement
-    if (millis() - lostLineTime < GAP_GRACE_TIME)
-    {
-        return;
-    }
+  // Briefly continue previous movement
+  if (millis() - lostLineTime < GAP_GRACE_TIME) {
+    return;
+  }
 
-    // Sharper recovery in last known direction
-    if (lastLineDirection < 0)
-    {
-        rightMotorSpeed = SEARCH_FAST;
-        leftMotorSpeed = SEARCH_SLOW;
-    }
-    else if (lastLineDirection > 0)
-    {
-        rightMotorSpeed = SEARCH_SLOW;
-        leftMotorSpeed = SEARCH_FAST;
-    }
-    else
-    {
-        rightMotorSpeed = RIGHT_BASE_SPEED;
-        leftMotorSpeed = LEFT_BASE_SPEED;
-    }
+  // Sharper recovery in last known direction
+  if (lastLineDirection < 0) {
+    rightMotorSpeed = SEARCH_FAST;
+    leftMotorSpeed = SEARCH_SLOW;
+  } else if (lastLineDirection > 0) {
+    rightMotorSpeed = SEARCH_SLOW;
+    leftMotorSpeed = SEARCH_FAST;
+  } else {
+    rightMotorSpeed = RIGHT_BASE_SPEED;
+    leftMotorSpeed = LEFT_BASE_SPEED;
+  }
 
-    setMotor(RIGHT_FORWARD, RIGHT_BACKWARD, rightMotorSpeed);
-    setMotor(LEFT_FORWARD, LEFT_BACKWARD, leftMotorSpeed);
+  setMotor(RIGHT_FORWARD, RIGHT_BACKWARD, rightMotorSpeed);
+  setMotor(LEFT_FORWARD, LEFT_BACKWARD, leftMotorSpeed);
 }
 
-bool allSensorsBlack()
-{
-    for (int i = 0; i < SENSOR_COUNT; i++)
-    {
-        if (sensorStates[i] == 0)
-        {
-            return false;
-        }
+bool allSensorsBlack() {
+  for (int i = 0; i < SENSOR_COUNT; i++) {
+    if (sensorStates[i] == 0) {
+      return false;
     }
+  }
 
-    return true;
+  return true;
 }
 
 // =====================================
 // SETUP
 // =====================================
 
-void setup()
-{
-    Serial.begin(9600);
+void setup() {
+  Serial.begin(9600);
 
-    pinMode(RIGHT_FORWARD, OUTPUT);
-    pinMode(RIGHT_BACKWARD, OUTPUT);
-    pinMode(LEFT_FORWARD, OUTPUT);
-    pinMode(LEFT_BACKWARD, OUTPUT);
+  pinMode(RIGHT_FORWARD, OUTPUT);
+  pinMode(RIGHT_BACKWARD, OUTPUT);
+  pinMode(LEFT_FORWARD, OUTPUT);
+  pinMode(LEFT_BACKWARD, OUTPUT);
 
-    // Ultrasonic sensor pins
-    pinMode(TRIG_PIN, OUTPUT);
-    pinMode(ECHO_PIN, INPUT);
+  // Ultrasonic sensor pins
+  pinMode(TRIG_PIN, OUTPUT);
+  pinMode(ECHO_PIN, INPUT);
 
-    digitalWrite(TRIG_PIN, LOW);
+  digitalWrite(TRIG_PIN, LOW);
 
-    stopMotors();
+  stopMotors();
 }
 
 // =====================================
 // MAIN LOOP
 // =====================================
 
-void loop()
-{
-    // If the robot has finished reversing, remain stopped
-    if (reverseFinished)
-    {
-        stopMotors();
-        return;
+void loop() {
+  // If the robot has finished reversing, remain stopped
+  if (reverseFinished) {
+    stopMotors();
+    return;
+  }
+
+  // If the all-black stop condition was triggered
+  if (stoppedOnAllBlack) {
+    // Wait briefly before reversing
+    if (!reverseStarted) {
+      if (millis() - stopTime >= REVERSE_DELAY) {
+        // Reverse both motors
+        setMotor(
+          RIGHT_FORWARD,
+          RIGHT_BACKWARD,
+          -RIGHT_BASE_SPEED);
+
+        setMotor(
+          LEFT_FORWARD,
+          LEFT_BACKWARD,
+          -LEFT_BASE_SPEED);
+
+        reverseStarted = true;
+        stopTime = millis();
+      }
+
+      return;
     }
 
-    // If the all-black stop condition was triggered
-    if (stoppedOnAllBlack)
-    {
-        // Wait briefly before reversing
-        if (!reverseStarted)
-        {
-            if (millis() - stopTime >= REVERSE_DELAY)
-            {
-                // Reverse both motors
-                setMotor(
-                    RIGHT_FORWARD,
-                    RIGHT_BACKWARD,
-                    -RIGHT_BASE_SPEED
-                );
-
-                setMotor(
-                    LEFT_FORWARD,
-                    LEFT_BACKWARD,
-                    -LEFT_BASE_SPEED
-                );
-
-                reverseStarted = true;
-                stopTime = millis();
-            }
-
-            return;
-        }
-
-        // Reverse for one second
-        if (millis() - stopTime >= REVERSE_TIME)
-        {
-            stopMotors();
-            reverseFinished = true;
-        }
-
-        return;
+    // Reverse for one second
+    if (millis() - stopTime >= REVERSE_TIME) {
+      stopMotors();
+      reverseFinished = true;
     }
 
-    // =====================================
-    // OBSTACLE AVOIDANCE CHECK
-    // =====================================
+    return;
+  }
 
-    // Continue the avoidance manoeuvre if active
-    if (avoidState != NOT_AVOIDING)
-    {
-        avoidObstacle();
-        return;
+  // =====================================
+  // OBSTACLE AVOIDANCE CHECK
+  // =====================================
+
+  // Continue the avoidance manoeuvre if active
+  if (avoidState != NOT_AVOIDING) {
+    avoidObstacle();
+    return;
+  }
+
+  // Read ultrasonic distance
+  int distance = readDistance();
+
+  // Object detected within 10 cm
+  if (distance > 0 && distance <= OBSTACLE_DISTANCE) {
+    stopMotors();
+
+    avoidState = AVOID_STOP;
+    avoidStartTime = millis();
+
+    return;
+  }
+
+  readSensors();
+
+  // Check whether all sensors detect black
+  if (allSensorsBlack()) {
+    if (!allBlackTimerRunning) {
+      allBlackStartTime = millis();
+      allBlackTimerRunning = true;
     }
 
-    // Read ultrasonic distance
-    int distance = readDistance();
+    if (millis() - allBlackStartTime >= ALL_BLACK_STOP_TIME) {
+      stopMotors();
 
-    // Object detected within 10 cm
-    if (distance > 0 && distance <= OBSTACLE_DISTANCE)
-    {
-        stopMotors();
+      stoppedOnAllBlack = true;
+      stopTime = millis();
 
-        avoidState = AVOID_STOP;
-        avoidStartTime = millis();
-
-        return;
+      return;
     }
+  } else {
+    allBlackTimerRunning = false;
+  }
 
-    readSensors();
+  linePosition = calculatePosition();
 
-    // Check whether all sensors detect black
-    if (allSensorsBlack())
-    {
-        if (!allBlackTimerRunning)
-        {
-            allBlackStartTime = millis();
-            allBlackTimerRunning = true;
-        }
-
-        if (millis() - allBlackStartTime >= ALL_BLACK_STOP_TIME)
-        {
-            stopMotors();
-
-            stoppedOnAllBlack = true;
-            stopTime = millis();
-
-            return;
-        }
-    }
-    else
-    {
-        allBlackTimerRunning = false;
-    }
-
-    linePosition = calculatePosition();
-
-    if (linePosition == 999)
-    {
-        recoverLine();
-    }
-    else
-    {
-        lostLineTime = 0;
-        followLine();
-    }
+  if (linePosition == 999) {
+    recoverLine();
+  } else {
+    lostLineTime = 0;
+    followLine();
+  }
 }
