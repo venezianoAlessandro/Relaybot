@@ -2,11 +2,16 @@
 #define LED_PIN 7
 #define LED_COUNT 4
 
+//temporarily every LED func will use delay(), in the main compile we will use millis()
+//this is just to make sure LEDs are working, and we have a LED sequence for each state ready
+
 // Stores the RGB values of each LED
 uint8_t colors[LED_COUNT][3] = {0};
 
 
 // Sends data directly to the NeoPixels
+// aka. makes a (PORTD) register for the LED pin, and sends data to it, this is done to make the LED sequence faster
+//also '~' inverts the bits, so 0 becomes 1 and 1 becomes 0.
 void sendByte(uint8_t data) {
   uint8_t high = PORTD | (1 << LED_PIN);
   uint8_t low = PORTD & ~(1 << LED_PIN);
@@ -50,8 +55,7 @@ void sendByte(uint8_t data) {
 
 
 // Changes the colour of an individual LED
-void setPixelColor(int led, uint8_t red,
-                   uint8_t green, uint8_t blue) {
+void setPixelColor(int led, uint8_t red, uint8_t green, uint8_t blue) {
 
   if (led < 0 || led >= LED_COUNT) return;
 
@@ -61,7 +65,7 @@ void setPixelColor(int led, uint8_t red,
 }
 
 
-// Sends the stored colours to all four LEDs
+// Sends the stored colours to all four LEDs, without interrupts to ensure the timing is correct
 void showLEDs() {
   noInterrupts();
 
@@ -78,8 +82,7 @@ void showLEDs() {
 
 
 // Changes all four LEDs to the same colour
-void setColor(uint8_t red, uint8_t green,
-              uint8_t blue) {
+void setColor(uint8_t red, uint8_t green, uint8_t blue) {
 
   for (int i = 0; i < LED_COUNT; i++) {
     setPixelColor(i, red, green, blue);
@@ -94,7 +97,7 @@ void clearLED() {
   setColor(0, 0, 0);
 }
 
-  // R -> G -> B, max. of 50
+  // R -> G -> B, max. of 50 for the sake of our eyes + battery life. 255 IS possible max tho.
   //backleft = 0
   //backright = 1
   //frontright = 2
