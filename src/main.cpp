@@ -5,6 +5,10 @@
 
 const int SENSOR_COUNT = 8;
 
+// Read the line sensors every 250 milliseconds
+const unsigned long SENSOR_INTERVAL = 250;
+unsigned long lastSensorReadTime = 0;
+
 int lineSensors[SENSOR_COUNT] = {
   A7, A6, A5, A4, A3, A2, A1, A0
 };
@@ -283,7 +287,21 @@ void avoidObstacle() {
     // 5. Angle gently right/forward until the black line is hit
     case AVOID_FIND_LINE:
 
-      readSensors();
+      // Only update the sensors every 250 ms.
+      if (!readSensors()) {
+        // Keep searching for the line between sensor readings.
+        setMotor(
+          RIGHT_FORWARD,
+          RIGHT_BACKWARD,
+          rightNormal * 0.75);
+
+        setMotor(
+          LEFT_FORWARD,
+          LEFT_BACKWARD,
+          leftNormal);
+
+        break;
+      }
 
       linePosition = calculatePosition();
 
@@ -319,13 +337,24 @@ void avoidObstacle() {
 // READ SENSORS
 // =====================================
 
-void readSensors() {
+bool readSensors() {
+  unsigned long currentTime = millis();
+
+  // Wait until 250 ms have passed since the previous sensor reading.
+  if (currentTime - lastSensorReadTime < SENSOR_INTERVAL) {
+    return false;
+  }
+
+  lastSensorReadTime = currentTime;
+
   for (int i = 0; i < SENSOR_COUNT; i++) {
     sensorValues[i] = analogRead(lineSensors[i]);
 
     sensorStates[i] =
       sensorValues[i] > thresholds[i] ? 1 : 0;
   }
+
+  return true;
 }
 
 // =====================================
@@ -487,6 +516,9 @@ void setup() {
 
   digitalWrite(TRIG_PIN, LOW);
 
+  // Allow the first line-sensor reading immediately.
+  lastSensorReadTime = millis() - SENSOR_INTERVAL;
+
   stopMotors();
 }
 
@@ -556,7 +588,10 @@ void loop() {
     return;
   }
 
-  readSensors();
+  // Continue only when a fresh sensor reading is available.
+  if (!readSensors()) {
+    return;
+  }
 
   // Check whether all sensors detect black
   if (allSensorsBlack()) {
