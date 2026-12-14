@@ -6,7 +6,14 @@
 // Connect the module's HT output to one of these inputs. Replies and telemetry
 // always leave through D1/TX on the hardware UART.
 namespace Bluetooth {
+struct ReceiveCounts {
+    uint16_t d0Bytes;
+    uint16_t d8Edges;
+    uint16_t d8Frames;
+};
+
 namespace Detail {
+static volatile ReceiveCounts counts = {};
 // Arduino D8 is bit 0 of Port B on the Nano.
 constexpr byte RX_BIT = _BV(PB0);
 // Arduino's Timer0 advances every 64 CPU cycles. Use it as the D8 UART clock.
@@ -51,7 +58,24 @@ inline int read() {
     Detail::pending() = 0;
     SREG = status;
     // Check D0 only when D8 did not supply a command.
-    return command ? command : Serial.read();
+    if (command) {
+        return command;
+    }
+    const int value = Serial.read();
+    if (value >= 0) {
+        ++Detail::counts.d0Bytes;
+    }
+    return value;
+}
+
+inline ReceiveCounts receiveCounts() {
+    const byte status = SREG;
+    noInterrupts();
+    const ReceiveCounts result = {
+        Detail::counts.d0Bytes, Detail::counts.d8Edges, Detail::counts.d8Frames
+    };
+    SREG = status;
+    return result;
 }
 
 // main.cpp calls this from the shared Port B interrupt with the timer and pin snapshots.
@@ -63,6 +87,7 @@ inline void onPortChange(byte edgeTick, byte previousPins, volatile byte &curren
     }
 
     // Mask only D8 while reading this frame. Other interrupts can still run.
+    ++counts.d8Edges;
     PCMSK0 &= ~_BV(PCINT0);
     interrupts();
     byte tick = edgeTick + BIT_TICKS / 2;  // Sample near the middle of the start bit.
@@ -77,10 +102,12 @@ inline void onPortChange(byte edgeTick, byte previousPins, volatile byte &curren
             }
         }
         // A valid frame ends high. Keep only the robot's recognized commands.
-        if (sampleAt(tick + BIT_TICKS) &&
-            (value == 'P' || value == 'G' || value == 'L' || value == 'R' ||
-             value == 'E' || value == 'N' || value == 'U' || value == 'X')) {
-            pending() = value;
+        if (sampleAt(tick + BIT_TICKS)) {
+            ++counts.d8Frames;
+            if (value == 'P' || value == 'G' || value == 'L' || value == 'R' ||
+                value == 'E' || value == 'N' || value == 'U' || value == 'X') {
+                pending() = value;
+            }
         }
     }
     noInterrupts();

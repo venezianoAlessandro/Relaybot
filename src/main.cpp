@@ -38,7 +38,12 @@ const unsigned long LINE_SAMPLE_MS = 15;
 const unsigned long LINE_LOSS_MS = 60;
 // Per-wheel pulse filter. One wheel cannot suppress pulses on the other wheel.
 const unsigned long ENCODER_DEBOUNCE_US = 300;
-const unsigned long ENCODER_REPORT_INTERVAL_MS = 200;
+// Leave longer receive windows between unsolicited reports on the HC-12 link.
+const unsigned long ENCODER_REPORT_INTERVAL_MS = 650;
+const unsigned long LINK_REPLY_DELAY_MS = 120;
+bool linkReplyPending = false;
+unsigned long linkPingAt = 0;
+uint16_t linkPings = 0;
 // Motor driver pins from the original Bluetooth control sketch.
 const byte RIGHT_FORWARD = 3;
 const byte RIGHT_BACKWARD = 5;
@@ -250,6 +255,10 @@ float measureDistance() {
 }
 
 void printRadarReading(float distanceCm) {
+    // Keep idle telemetry quiet while the radio turns around for a ping reply.
+    if (linkReplyPending && motion == Motion::Idle) {
+        return;
+    }
     // RADAR uses a commanded angle and centimeters, or NO_ECHO on failure.
     Serial.print(F("RADAR,"));
     Serial.print(radarAngle);
@@ -490,8 +499,10 @@ void updateMotors(unsigned long now) {
         stopMotorOutputs();
         if (entering) {
             // Stop the motors and measure before authorizing another burst.
+            // Keep the radar aimed straight ahead throughout the whole entry.
             motion = Motion::Checking;
-            startScanAt(FRONT_ANGLE);
+            sampleCount = 0;
+            aimedAt = now;
             return;
         }
         const EncoderTicks endTicks = readEncoderTicks();
@@ -523,26 +534,41 @@ void startTurn(int command) {
     digitalWrite(left ? RIGHT_FORWARD : LEFT_FORWARD, HIGH);
 }
 
+void beginForwardCheck(bool cellTravel, bool needsEntranceLine) {
+    entering = cellTravel;
+    entryNeedsLine = needsEntranceLine;
+    entryPulses = 0;
+    entrySawLine = false;
+    startScanAt(FRONT_ANGLE);
+    motion = Motion::Checking;
+    Serial.println(F("MOVE,CHECKING"));
+}
+
+void enterMaze() {
+    // Center once, then stay forward until the entry succeeds or stops.
+    beginForwardCheck(true, true);
+}
+
 void handleCommand() {
     // P checks the link, X stops, G jogs, E enters, and N crosses one cell.
     // L and R request quarter turns. U requests a half turn.
     const int command = Bluetooth::read();
     if (command == 'P') {
-        Serial.println(F("LINK,RELAYBOT,2"));
+        ++linkPings;
+        if (!linkReplyPending) {
+            linkPingAt = millis();
+            linkReplyPending = true;
+        }
     } else if (command == 'X') {
         stopMotorOutputs();
         entering = false;
         motion = Motion::Idle;
         startScanAt(SCAN_ANGLES[scanIndex]);
         Serial.println(F("MOVE,STOPPED"));
-    } else if ((command == 'G' || command == 'E' || command == 'N') && motion == Motion::Idle) {
-        entering = command != 'G';
-        entryNeedsLine = command == 'E';
-        entryPulses = 0;
-        entrySawLine = false;
-        startScanAt(FRONT_ANGLE);
-        motion = Motion::Checking;
-        Serial.println(F("MOVE,CHECKING"));
+    } else if (command == 'E' && motion == Motion::Idle) {
+        enterMaze();
+    } else if ((command == 'G' || command == 'N') && motion == Motion::Idle) {
+        beginForwardCheck(command == 'N', false);
     } else if ((command == 'L' || command == 'R' || command == 'U') && motion == Motion::Idle) {
         requestedTurn = command;
         turnSideChecked = false;
@@ -674,13 +700,27 @@ void loop() {
     updateLine(millis());
 
     if (motion == Motion::Idle || motion == Motion::Checking || motion == Motion::CheckingTurn) {
-        if (now - lastEncoderReport >= ENCODER_REPORT_INTERVAL_MS) {
+        if (!linkReplyPending && now - lastEncoderReport >= ENCODER_REPORT_INTERVAL_MS) {
             lastEncoderReport = now;
             reportEncoderTicks();
             Serial.print(F("LINE,"));
             Serial.println(lineMask);
+            const Bluetooth::ReceiveCounts received = Bluetooth::receiveCounts();
+            Serial.print(F("RX,"));
+            Serial.print(received.d0Bytes);
+            Serial.print(',');
+            Serial.print(received.d8Edges);
+            Serial.print(',');
+            Serial.print(received.d8Frames);
+            Serial.print(',');
+            Serial.println(linkPings);
         }
         // A command may have just set aimedAt, so use a fresh timestamp.
         updateScan(millis());
+    }
+    if (linkReplyPending && millis() - linkPingAt >= LINK_REPLY_DELAY_MS) {
+        Serial.println(F("LINK,RELAYBOT,2"));
+        linkReplyPending = false;
+        lastEncoderReport = millis();
     }
 }

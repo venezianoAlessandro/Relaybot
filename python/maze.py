@@ -81,7 +81,7 @@ class MazeEditor:
         self.link_status = tk.StringVar(value="Radar disconnected.")
         self.command_status = tk.StringVar(value="Command link disconnected.")
         self.encoder_status = tk.StringVar(value="Encoder · waiting for ticks")
-        self.port_name = tk.StringVar(value="COM7")
+        self.port_name = tk.StringVar(value="COM3")
         self.cell_cm = tk.StringVar(value="29.5")
         self.heading = tk.StringVar(value="↑")
         self.scan_status = tk.StringVar(value="Left: — | Center: — | Right: —")
@@ -120,7 +120,8 @@ class MazeEditor:
 
         connection = ttk.Frame(root, padding=(8, 0, 8, 8))
         connection.pack(fill="x")
-        ttk.Entry(connection, textvariable=self.port_name, width=8).pack(side="left")
+        ttk.Label(connection, text="Port or Wi-Fi URL").pack(side="left", padx=(0, 4))
+        ttk.Entry(connection, textvariable=self.port_name, width=26).pack(side="left")
         self.connect_button = ttk.Button(connection, text="Connect", command=self.connect)
         self.connect_button.pack(side="left", padx=4)
         ttk.Label(connection, text="Cell (cm)").pack(side="left", padx=(8, 4))
@@ -185,11 +186,15 @@ class MazeEditor:
         if self.port is not None:
             self.disconnect("Radar disconnected.")
             return
+        endpoint = self.port_name.get().strip()
         try:
-            self.port = serial.Serial(self.port_name.get().strip(), 9600, timeout=0,
-                                      write_timeout=0.25)
+            self.port = serial.serial_for_url(endpoint, baudrate=9600,
+                                              timeout=0, write_timeout=0.25)
         except (OSError, ValueError) as error:
-            self.link_status.set(str(error))
+            if endpoint.startswith("socket://"):
+                self.link_status.set(f"{error}. Check the base IP address and that the PC is on its network.")
+            else:
+                self.link_status.set(str(error))
             return
         self.points.clear()
         self.buffer.clear()
@@ -334,11 +339,11 @@ class MazeEditor:
         if now >= self.link_check_until:
             self.link_check_until = None
             self.command_status.set(
-                "No command reply. With the latest firmware, try moving Bluetooth HT from D0 to D8."
+                "No command reply. Check the selected port and the robot's serial link."
             )
         elif now >= self.next_ping_at:
             self.port.write(b"P")
-            self.next_ping_at = now + 0.8
+            self.next_ping_at = now + 0.73
 
     def finish_move(self, message):
         self.move_pending_until = None
