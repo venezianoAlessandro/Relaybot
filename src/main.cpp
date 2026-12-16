@@ -1,1795 +1,911 @@
 #include <Arduino.h>
 
-<<<<<<< HEAD
 // ============================================================================
-// SHARED HARDWARE
+// 1. HARDWARE PINOUT (Matches verified wiring table)
 // ============================================================================
-
-// =============================================
-// SENSORS
-// =============================================
-=======
-constexpr int RIGHT_FORWARD_PIN = 3;
-constexpr int RIGHT_REVERSE_PIN = 5;
-constexpr int LEFT_FORWARD_PIN = 6;
-constexpr int LEFT_REVERSE_PIN = 9;
-constexpr int SENSOR_COUNT = 8;
-constexpr int lineSensors[SENSOR_COUNT] = {
-  A7, A6, A5, A4, A3, A2, A1, A0
-};
-constexpr int LINE_THRESHOLD = 800;  
-constexpr bool BLACK_READS_LOW = false; 
-constexpr bool A7_IS_LEFT = false;      
-constexpr int TRIG_PIN = 12;
-constexpr int ECHO_PIN = 13;
-constexpr float GRIP_DISTANCE_CM = 7.0f;
-constexpr int EXIT_RIGHT_PWM = 180;
-constexpr int EXIT_LEFT_PWM = 205;
-constexpr unsigned long EXIT_MS = 3000;
-constexpr int APPROACH_RIGHT_PWM = 180;
-constexpr int APPROACH_LEFT_PWM = 205;
-constexpr unsigned long FORWARD_WT_MS = 900; //AFTER IT PICK UP THE TOKEN IT GOES A LITTLE BIT FOWARD
-constexpr unsigned long APPROACH_TIMEOUT_MS = 5000;
-constexpr unsigned long TURN_LEFT_MS = 860;
-
-
-enum GripperState { OPEN, CLOSED };
-
-constexpr int GRIPPER_PIN = 4;
-constexpr unsigned int OPEN_PULSE_US = 1900;
-constexpr unsigned int CLOSED_PULSE_US = 900;
-constexpr unsigned long PWM_PERIOD_US = 20000;
-constexpr unsigned long GRIPPER_MOVE_MS = 700;
-
-GripperState currentGripperState = OPEN;
-unsigned long lastPulseTime = 0;
-
-
-unsigned long approachStartMs = 0;
-unsigned long lastRangeMs = 0;
-bool haveRange = false;
-bool canAdvance = false;
-bool finished = false;
-int closeReadings = 0;
-
-void setGripper(GripperState newState);
-
-void initGripper() {
-  pinMode(GRIPPER_PIN, OUTPUT);
-  digitalWrite(GRIPPER_PIN, LOW);
-}
-
-void setGripper(GripperState newState) {
-  currentGripperState = newState;
-}
-
-void updateGripper() {
-  const unsigned long now = micros();
-  if (now - lastPulseTime < PWM_PERIOD_US) return;
-
-  lastPulseTime = now;
-  const unsigned int pulseWidth =
-      (currentGripperState == OPEN) ? OPEN_PULSE_US : CLOSED_PULSE_US;
-
-  digitalWrite(GRIPPER_PIN, HIGH);
-  delayMicroseconds(pulseWidth);
-  digitalWrite(GRIPPER_PIN, LOW);
-}
-
-void waitWithGripper(unsigned long durationMs) {
-  const unsigned long start = millis();
-  while (millis() - start < durationMs) {
-    updateGripper();
-  }
-}
-float readDistanceCm() {
- 
-  const unsigned long previousPulse = lastPulseTime;
-  while (lastPulseTime == previousPulse) {
-    updateGripper();
-  }
-
-  digitalWrite(TRIG_PIN, LOW);
-  delayMicroseconds(2);
-  digitalWrite(TRIG_PIN, HIGH);
-  delayMicroseconds(10);
-  digitalWrite(TRIG_PIN, LOW);
-
-  const unsigned long duration = pulseIn(ECHO_PIN, HIGH, 12000);
-  if (duration == 0) return -1.0f;
-
-  return duration * 0.0343f / 2.0f;
-}
->>>>>>> f795cec3b7b532a158544ce4c679673b29333345
 
 constexpr int SENSOR_COUNT = 8;
 
-constexpr int lineSensors[SENSOR_COUNT] = {
+// Ordered LEFT to RIGHT when viewing the robot from above facing forward.
+// Pinout specifies D1 (A0) to D8 (A7) runs right-to-left, so A7 is far-left.
+constexpr uint8_t LINE_SENSOR_PINS[SENSOR_COUNT] = {
     A7, A6, A5, A4, A3, A2, A1, A0
 };
 
-// =============================================
-// MOTOR PINS
-// =============================================
+// Motor driver PWM pins
+constexpr uint8_t RIGHT_FWD_PIN = 3;
+constexpr uint8_t RIGHT_REV_PIN = 5;
+constexpr uint8_t LEFT_FWD_PIN  = 6;
+constexpr uint8_t LEFT_REV_PIN  = 9;  // Uses Timer1 -> do NOT include Servo.h
 
-constexpr byte RIGHT_FORWARD = 3;
-constexpr byte RIGHT_BACKWARD = 5;
-constexpr byte LEFT_FORWARD = 6;
-constexpr byte LEFT_BACKWARD = 9;
+// Gripper servo pin (driven via manual 50 Hz software pulses to preserve Pin 9 PWM)
+constexpr uint8_t GRIPPER_PIN = 4;
 
-// Parking code aliases
-constexpr int RIGHT_FORWARD_PIN = RIGHT_FORWARD;
-constexpr int RIGHT_REVERSE_PIN = RIGHT_BACKWARD;
-constexpr int LEFT_FORWARD_PIN = LEFT_FORWARD;
-constexpr int LEFT_REVERSE_PIN = LEFT_BACKWARD;
+// Wheel rotation sensors (Port B: Pin 10 = PB2/PCINT2, Pin 11 = PB3/PCINT3)
+constexpr uint8_t LEFT_ENC_PIN  = 10;
+constexpr uint8_t RIGHT_ENC_PIN = 11;
 
-// =============================================
-// MAIN MODE
-// =============================================
-
-enum RunMode {
-    PARKING_MODE,
-    MAZE_MODE
-};
-
-RunMode currentMode = PARKING_MODE;
+// Note: Pins 2 and 8 are free for a future SoftwareSerial HC-12 wireless link.
 
 // ============================================================================
-// PARKING SETTINGS AND VARIABLES
+// 2. TUNABLE CONFIGURATION
 // ============================================================================
 
-// =============================================
-// PARKING SETTINGS
-// =============================================
+// --- Sensor polarity & calibration ---
+constexpr bool BLACK_READS_HIGH = true;       // Set false if Serial shows lower readings on black
+constexpr int  DEFAULT_THRESHOLD = 600;       // Fallback if a sensor sees no contrast during calibration
+constexpr int  CALIB_MIN_CONTRAST = 150;      // Minimum (max - min) range for a valid sensor calibration
 
-constexpr int LINE_THRESHOLD = 800;
-constexpr bool BLACK_READS_LOW = false;
-constexpr bool A7_IS_LEFT = false;
+constexpr unsigned long CALIB_MIN_MS          = 450;   // Minimum time to pass through zebra bars
+constexpr unsigned long CALIB_MAX_MS          = 2500;  // Safety cap for calibration phase
+constexpr unsigned long CALIB_LINE_CONFIRM_MS = 80;    // Time on single lead-in line to finish calibration
 
-constexpr int TRIG_PIN = 12;
-constexpr int ECHO_PIN = 13;
+// --- Gripper servo timing ---
+constexpr unsigned int  GRIPPER_OPEN_US   = 1900;
+constexpr unsigned int  GRIPPER_CLOSED_US = 900;
+constexpr unsigned long GRIPPER_PERIOD_US = 20000;
+constexpr unsigned long GRIPPER_MOVE_MS   = 700;
 
-constexpr float GRIP_DISTANCE_CM = 7.0f;
+// --- Motor speeds & wheel balance ---
+// Start with modest speeds for reliability; raise gradually once tuned.
+constexpr int CALIB_SPEED        = 155;
+constexpr int APPROACH_SPEED     = 160;
+constexpr int MAZE_BASE_SPEED    = 170;
+constexpr int DEADEND_CHECK_SPD  = 130;
+constexpr int MIN_FOLLOW_SPEED   = 60;
+constexpr int MAX_MOTOR_SPEED    = 255;
 
-constexpr int EXIT_RIGHT_PWM = 180;
-constexpr int EXIT_LEFT_PWM = 205;
-constexpr unsigned long EXIT_MS = 3000;
+// Static PWM trim for open-loop / line-following compensation if one motor is weaker
+constexpr int LEFT_MOTOR_TRIM    = 15;
+constexpr int RIGHT_MOTOR_TRIM   = 0;
 
-constexpr int APPROACH_RIGHT_PWM = 180;
-constexpr int APPROACH_LEFT_PWM = 205;
+// Encoder straight-line balancing
+constexpr bool USE_ENCODERS      = true;
+constexpr int  ENCODER_KP        = 6;         // PWM adjustment per tick difference
+constexpr int  ENCODER_MAX_ADJ   = 45;        // Max PWM correction from encoders
 
-constexpr unsigned long FORWARD_WT_MS = 900;
-constexpr unsigned long APPROACH_TIMEOUT_MS = 5000;
-constexpr unsigned long TURN_LEFT_MS = 860;
+// --- Line-following PD controller ---
+constexpr float LINE_KP = 22.0f;
+constexpr float LINE_KD = 10.0f;
+constexpr unsigned long DERIVATIVE_DT_MS = 10;
 
-// Parking detection settings
-constexpr int SQUARE_MIN_SENSORS = 6;
-constexpr unsigned long SQUARE_CONFIRM_MS = 200;
-constexpr unsigned long PICKUP_EXTRA_MS = 0;
-constexpr unsigned long EXIT_SEARCH_MS = 1500;
+// --- Pickup sequence tuning ---
+constexpr int WIDE_BLACK_MIN_SENSORS           = 6;    // >= 6 sensors = wide bar, T-junction, or black square
+constexpr unsigned long PICKUP_CONFIRM_MS      = 160;  // Wide black hold to confirm pickup square
+constexpr unsigned long PICKUP_ADVANCE_MS      = 220;  // Forward pull after grabbing so wheels center on square
+constexpr unsigned long PICKUP_MIN_TURN_MS     = 350;  // Rotate past top arrow/square before catching left line
 
-// =============================================
-// GRIPPER
-// =============================================
-
-enum GripperState {
-    OPEN,
-    CLOSED
+// --- Maze navigation & exit detection ---
+enum TurnDirection : int8_t {
+    TURN_LEFT  = -1,
+    TURN_NONE  =  0,
+    TURN_RIGHT =  1
 };
 
-constexpr int GRIPPER_PIN = 4;
-constexpr unsigned int OPEN_PULSE_US = 1900;
-constexpr unsigned int CLOSED_PULSE_US = 900;
-constexpr unsigned long PWM_PERIOD_US = 20000;
-constexpr unsigned long GRIPPER_MOVE_MS = 700;
+constexpr TurnDirection PREFERRED_TURN   = TURN_RIGHT; // Right-hand rule avoids the first left dead end
+constexpr TurnDirection U_TURN_DIRECTION = TURN_RIGHT;
 
-GripperState currentGripperState = OPEN;
+constexpr int TURN_SPEED_LEFT   = 210;
+constexpr int TURN_SPEED_RIGHT  = 200;
+constexpr unsigned long TURN_KICK_MS = 100;   // Short full-power pulse to overcome static friction
 
-unsigned long lastPulseTime = 0;
+constexpr unsigned long WIDE_BLACK_CONFIRM_MS  = 40;   // Debounce wide black in maze
+constexpr unsigned long EXIT_VERIFY_ADVANCE_MS = 180;  // Cross a tape junction (~2 cm) but stay inside exit square (~10 cm)
+constexpr unsigned long BRANCH_CONFIRM_MS      = 45;   // Debounce 90-deg left/right branch
+constexpr unsigned long BRANCH_ADVANCE_MS      = 170;  // Move wheels over corner before turning
+constexpr unsigned long DEADEND_CONFIRM_MS     = 100;  // Debounce all-white before U-turn
+constexpr unsigned long EDGE_MEMORY_MS         = 350;  // Recover missed sharp corners
 
-void setGripper(GripperState newState);
-void drive(int right, int left);
+constexpr unsigned long TURN_PAUSE_MS          = 100;  // Brief stop before pivoting to prevent skidding
+constexpr unsigned long NORMAL_MIN_TURN_MS     = 180;  // Prevent stopping immediately on current line
+constexpr unsigned long UTURN_MIN_TURN_MS      = 300;  // Clear dead-end tip before looking for return line
+constexpr unsigned long TURN_TIMEOUT_MS        = 2500;
+constexpr unsigned long UTURN_TIMEOUT_MS       = 4000;
 
-// =============================================
-// PARKING VARIABLES
-// =============================================
+constexpr unsigned long STRAIGHT_IGNORE_MS     = 250;  // Ignore re-detecting a junction after going straight
+constexpr unsigned long POST_TURN_IGNORE_MS    = 150;  // Settle onto new line after completing a turn
 
-unsigned long approachStartMs = 0;
-unsigned long lastRangeMs = 0;
-
-bool haveRange = false;
-bool canAdvance = false;
-bool finished = false;
-
-int closeReadings = 0;
-
-enum Phase {
-    APPROACH,
-    FIND_EXIT_LINE,
-    CARRY,
-    DONE
-};
-
-Phase parkingPhase = APPROACH;
-
-bool timingSquare = false;
-
-unsigned long squareStartMs = 0;
-unsigned long exitSearchStartMs = 0;
-unsigned long ultimaLeituraMs = 0;
+// --- Diagnostics ---
+// Set true during bench testing to stream raw sensor values every 250 ms
+constexpr bool DEBUG_PRINT_SENSORS = false;
 
 // ============================================================================
-// MAZE SETTINGS AND VARIABLES
+// 3. STATE DEFINITIONS & RUNTIME VARIABLES
 // ============================================================================
 
-// =============================================
-// MAZE SENSOR SETTINGS
-// =============================================
-
-const int sensorWeights[SENSOR_COUNT] = {
-    -7, -5, -3, -1, 1, 3, 5, 7
+enum GripperState : uint8_t {
+    GRIPPER_OPEN,
+    GRIPPER_CLOSED
 };
 
-// Original calibrated thresholds
-const int thresholds[SENSOR_COUNT] = {
-    645, 694, 654, 632, 587, 606, 535, 510
+enum RobotState : uint8_t {
+    STATE_WAIT_FOR_START,
+    STATE_CALIBRATE_ZEBRA,
+    STATE_APPROACH_PICKUP,
+    STATE_PICKUP_CLOSE,
+    STATE_PICKUP_ADVANCE,
+    STATE_PICKUP_TURN_LEFT,
+    STATE_MAZE_FOLLOW,
+    STATE_MAZE_VERIFY_WIDE_BLACK,
+    STATE_MAZE_VERIFY_BRANCH,
+    STATE_MAZE_PAUSE_BEFORE_TURN,
+    STATE_MAZE_TURN,
+    STATE_RELEASE_AND_STOP
 };
 
-int sensorValues[SENSOR_COUNT];
-int sensorStates[SENSOR_COUNT];
+constexpr int SENSOR_WEIGHTS[SENSOR_COUNT] = { -7, -5, -3, -1, 1, 3, 5, 7 };
 
-// =============================================
-// MAZE LINE FOLLOWING
-// =============================================
+// Sensor arrays
+int sensorRaw[SENSOR_COUNT];
+int sensorMin[SENSOR_COUNT];
+int sensorMax[SENSOR_COUNT];
+int sensorThreshold[SENSOR_COUNT];
+uint8_t sensorOnBlack[SENSOR_COUNT];
+int blackSensorCount = 0;
 
-<<<<<<< HEAD
-const int RIGHT_BASE_SPEED = 170;
-const int LEFT_BASE_SPEED = 225;
-=======
-const int TRIG_PIN = 12;
-const int ECHO_PIN = 13;
+// State machine tracking
+RobotState currentState = STATE_WAIT_FOR_START;
+unsigned long stateStartMs = 0;
 
-const int OBSTACLE_DISTANCE = 10;  // Distance in cm
+// Gripper state
+GripperState gripperState = GRIPPER_OPEN;
+unsigned long lastGripperPulseUs = 0;
 
-// =====================================
-// OBSTACLE AVOIDANCE SETTINGS
-// =====================================
+// Encoder counters (updated in ISR)
+volatile unsigned long leftEncoderTicks  = 0;
+volatile unsigned long rightEncoderTicks = 0;
+volatile uint8_t lastPortBState = 0;
+bool encodersHealthy = USE_ENCODERS;
 
-// Movement durations (milliseconds)
-const unsigned long AVOID_STOP_TIME = 200;
-const unsigned long AVOID_CURVE_LEFT_TIME = 1000;   // used to be 400
-const unsigned long AVOID_FORWARD_TIME = 800;       // 650 og
-const unsigned long AVOID_CURVE_RIGHT_TIME = 1100;  // used ti be 450
+// Line-following PD state
+float lastLineError = 0.0f;
+unsigned long lastDerivativeMs = 0;
 
-// Speed multiplier relative to calibrated base speeds (1.0 = 100%)
-const float AVOID_SPEED_SCALE = 1.0;
+// Calibration / pickup / maze debounce timers
+bool calibLineTimerActive = false;
+unsigned long calibLineStartMs = 0;
 
-// Avoidance states
-enum AvoidState {
-  NOT_AVOIDING,
-  AVOID_STOP,
-  AVOID_CURVE_LEFT,
-  AVOID_FORWARD,
-  AVOID_CURVE_RIGHT,
-  AVOID_FIND_LINE
-};
+bool pickupSquareTimerActive = false;
+unsigned long pickupSquareStartMs = 0;
 
-AvoidState avoidState = NOT_AVOIDING;
+bool wideBlackTimerActive = false;
+unsigned long wideBlackStartMs = 0;
 
-unsigned long avoidStartTime = 0;
+bool branchTimerActive = false;
+unsigned long branchStartMs = 0;
+TurnDirection pendingBranchDir = TURN_NONE;
 
-const byte RIGHT_FORWARD = 3;
-const byte RIGHT_BACKWARD = 5;
-const byte LEFT_FORWARD = 6;
-const byte LEFT_BACKWARD = 9;
+bool deadEndTimerActive = false;
+unsigned long deadEndStartMs = 0;
 
-// Calibrated motor speeds
-const int RIGHT_BASE_SPEED = 160;  // 170 OG
-const int LEFT_BASE_SPEED = 235;   // 225 OG
+TurnDirection lastEdgeHint = TURN_NONE;
+unsigned long lastEdgeHintMs = 0;
+unsigned long ignoreJunctionsUntilMs = 0;
 
-// =====================================
-// STEERING SETTINGS
-// =====================================
->>>>>>> f795cec3b7b532a158544ce4c679673b29333345
-
-const float CENTER_OFFSET = 2.0;
-const float Kp = 20.0;
-
-const int MAX_SPEED = 255;
-const int MIN_SPEED = 70;
-
-float linePosition = 0;
-float error = 0;
-float correction = 0;
-
-int rightMotorSpeed = 0;
-int leftMotorSpeed = 0;
-
-// =============================================
-// MAZE TURN SETTINGS
-// =============================================
-
-const int LEFT = -1;
-const int RIGHT = 1;
-
-// ---- Right-hand wall rule ----
-// This side is ALWAYS taken at intersections.
-// The other side is only taken when there is no line straight ahead.
-// (Change to LEFT for a left-hand wall rule.)
-const int PREFERRED_TURN = RIGHT;
-
-// Direction used for dead-end U-turns
-const int U_TURN_DIRECTION = RIGHT;
-
-// After choosing to go straight at a junction, ignore junction
-// patterns for this long so the same junction isn't detected twice
-const unsigned long STRAIGHT_IGNORE_MS = 300;
-
-// If a side edge touched a line this recently and everything then goes
-// white, it was a corner we missed (NOT a dead end)
-const unsigned long EDGE_MEMORY_MS = 400;
-
-// Rotation (pivot in place) speeds. The left motor is weaker, so it gets more.
-const int TURN_RIGHT_MOTOR_SPEED = 230;
-const int TURN_LEFT_MOTOR_SPEED = 255;
-
-// Full power at the start of every rotation to break the motors free
-const unsigned long TURN_KICK_MS = 120;
-
-// Drive forward after reading a turn so the wheels end up over the intersection.
-// TUNE THIS: set TURN_PAUSE to 2000 temporarily and watch where the robot
-// freezes. Wheels past the corner -> lower this. Before the corner -> raise it.
-const unsigned long ADVANCE_BEFORE_TURN_MS = 150;
-
-const unsigned long TURN_TIMEOUT = 3000;
-const unsigned long UTURN_TIMEOUT = 5000;
-
-const unsigned long TURN_PAUSE = 150;
-const unsigned long CROSSROAD_CONFIRM_TIME = 100;
-const unsigned long DEADEND_CONFIRM_TIME = 120;
-const unsigned long TURN_CONFIRM_TIME = 100;   // corner pattern confirm time
-
-// =============================================
-// MAZE ROBOT STATES
-// =============================================
-
-bool hasFoundLine = false;
-
-enum RobotState {
-    WAITING_FOR_LINE,
-    FOLLOWING_LINE,
-    ADVANCING_BEFORE_TURN,
-    PAUSING_BEFORE_TURN,
-    TURNING
-};
-
-RobotState robotState = WAITING_FOR_LINE;
-
-// =============================================
-// MAZE TURN MEMORY (no longer used for turn patterns)
-// =============================================
-
-int pendingTurn = 0;
-bool waitingForTurn = false;
-
-// =============================================
-// MAZE TIMERS
-// =============================================
-
-unsigned long stateStartTime = 0;
-unsigned long whiteStartTime = 0;
-unsigned long blackStartTime = 0;
-
-bool whiteTimerRunning = false;
-bool blackTimerRunning = false;
-
-// Turn pattern confirm timer
-unsigned long turnPatternStartTime = 0;
-bool turnPatternTimerRunning = false;
-int turnPatternDirection = 0;
-
-// Junction patterns are ignored until this time (after going straight)
-unsigned long ignoreJunctionsUntil = 0;
-
-// Last side an edge sensor touched a line (0 = none)
-int lastEdgeHint = 0;
-unsigned long lastEdgeHintTime = 0;
-
-// =============================================
-// MAZE TURNING INFORMATION
-// =============================================
-
-int currentTurnDirection = RIGHT;
-
+// Active turn parameters
+TurnDirection activeTurnDir = TURN_RIGHT;
 bool turnWaitForClear = false;
-bool turnLineCleared = false;
+bool turnLineCleared  = false;
+unsigned long activeTurnMinMs = NORMAL_MIN_TURN_MS;
+unsigned long activeTurnTimeoutMs = TURN_TIMEOUT_MS;
 
-// If true, the turn is cancelled after the advance when a line continues ahead
-bool advanceSkipIfLineAhead = false;
-
-unsigned long currentTurnTimeout = TURN_TIMEOUT;
-
-// ============================================================================
-// START MAZE MODE
-// IMPORTANT: This function is placed AFTER the maze variables.
-// ============================================================================
-
-void startMazeMode()
-{
-    drive(0, 0);
-
-    hasFoundLine = false;
-    robotState = WAITING_FOR_LINE;
-
-    pendingTurn = 0;
-    waitingForTurn = false;
-
-    whiteTimerRunning = false;
-    blackTimerRunning = false;
-    turnPatternTimerRunning = false;
-    ignoreJunctionsUntil = 0;
-    lastEdgeHint = 0;
-
-    currentMode = MAZE_MODE;
-
-    Serial.println();
-    Serial.println("PARKING COMPLETE");
-    Serial.println("Starting LINE MAZE...");
-}
+// Debug print timer
+unsigned long lastDebugPrintMs = 0;
 
 // ============================================================================
-// SHARED MOTOR CONTROL
+// 4. ENCODER INTERRUPTS (ATmega328P Port B: Pins 10 & 11)
 // ============================================================================
 
-void setMotor(byte forwardPin, byte backwardPin, int speed)
-{
-    speed = constrain(speed, -255, 255);
+#if defined(__AVR_ATmega328P__) || defined(__AVR_ATmega168__)
+ISR(PCINT0_vect) {
+    uint8_t currentPortB = PINB;
+    uint8_t changed = currentPortB ^ lastPortBState;
+    lastPortBState = currentPortB;
 
-    if (speed > 0)
-    {
-        analogWrite(forwardPin, speed);
-        analogWrite(backwardPin, 0);
+    if (changed & (1 << PB2)) {
+        leftEncoderTicks++;
     }
-    else if (speed < 0)
-    {
-        analogWrite(forwardPin, 0);
-        analogWrite(backwardPin, -speed);
-    }
-    else
-    {
-        analogWrite(forwardPin, 0);
-        analogWrite(backwardPin, 0);
+    if (changed & (1 << PB3)) {
+        rightEncoderTicks++;
     }
 }
+#endif
 
-void stopMotors()
-{
-    setMotor(RIGHT_FORWARD, RIGHT_BACKWARD, 0);
-    setMotor(LEFT_FORWARD, LEFT_BACKWARD, 0);
+void initEncoders() {
+    pinMode(LEFT_ENC_PIN, INPUT_PULLUP);
+    pinMode(RIGHT_ENC_PIN, INPUT_PULLUP);
+
+#if defined(__AVR_ATmega328P__) || defined(__AVR_ATmega168__)
+    noInterrupts();
+    lastPortBState = PINB;
+    PCICR  |= (1 << PCIE0);                     // Enable Pin Change Interrupts on Port B
+    PCMSK0 |= (1 << PCINT2) | (1 << PCINT3);    // Enable Pin 10 (PB2) and Pin 11 (PB3)
+    interrupts();
+#else
+    encodersHealthy = false;
+#endif
 }
 
-// Parking motor control
-void drive(int right, int left)
-{
-    analogWrite(
-        RIGHT_FORWARD_PIN,
-        constrain(right, 0, 255)
-    );
+void resetEncoders() {
+    noInterrupts();
+    leftEncoderTicks = 0;
+    rightEncoderTicks = 0;
+    interrupts();
+}
 
-    analogWrite(
-        RIGHT_REVERSE_PIN,
-        constrain(-right, 0, 255)
-    );
-
-    analogWrite(
-        LEFT_FORWARD_PIN,
-        constrain(left, 0, 255)
-    );
-
-    analogWrite(
-        LEFT_REVERSE_PIN,
-        constrain(-left, 0, 255)
-    );
+void readEncoders(unsigned long &leftOut, unsigned long &rightOut) {
+    noInterrupts();
+    leftOut = leftEncoderTicks;
+    rightOut = rightEncoderTicks;
+    interrupts();
 }
 
 // ============================================================================
-// GRIPPER CONTROL
+// 5. MOTOR & GRIPPER DRIVERS
 // ============================================================================
 
-void setGripper(GripperState newState)
-{
-    currentGripperState = newState;
+void setSingleMotor(uint8_t fwdPin, uint8_t revPin, int speed) {
+    speed = constrain(speed, -MAX_MOTOR_SPEED, MAX_MOTOR_SPEED);
+    if (speed > 0) {
+        analogWrite(fwdPin, speed);
+        analogWrite(revPin, 0);
+    } else if (speed < 0) {
+        analogWrite(fwdPin, 0);
+        analogWrite(revPin, -speed);
+    } else {
+        analogWrite(fwdPin, 0);
+        analogWrite(revPin, 0);
+    }
 }
 
-void initGripper()
-{
+void setMotors(int leftSpeed, int rightSpeed) {
+    setSingleMotor(LEFT_FWD_PIN, LEFT_REV_PIN, leftSpeed);
+    setSingleMotor(RIGHT_FWD_PIN, RIGHT_REV_PIN, rightSpeed);
+}
+
+void stopMotors() {
+    setMotors(0, 0);
+}
+
+void driveStraightBalanced(int baseSpeed) {
+    int leftSpeed  = baseSpeed + LEFT_MOTOR_TRIM;
+    int rightSpeed = baseSpeed + RIGHT_MOTOR_TRIM;
+
+    if (encodersHealthy) {
+        unsigned long lTicks = 0;
+        unsigned long rTicks = 0;
+        readEncoders(lTicks, rTicks);
+
+        // Auto-fallback if one encoder produces pulses while the other stays stuck at 0
+        if ((lTicks > 20 && rTicks == 0) || (rTicks > 20 && lTicks == 0)) {
+            encodersHealthy = false;
+            Serial.println(F("[WARN] One rotation sensor inactive; falling back to open-loop trim."));
+        } else {
+            long tickDiff = (long)lTicks - (long)rTicks;
+            int adj = constrain((int)(tickDiff * ENCODER_KP), -ENCODER_MAX_ADJ, ENCODER_MAX_ADJ);
+            leftSpeed  -= adj;
+            rightSpeed += adj;
+        }
+    }
+
+    leftSpeed  = constrain(leftSpeed, 0, MAX_MOTOR_SPEED);
+    rightSpeed = constrain(rightSpeed, 0, MAX_MOTOR_SPEED);
+    setMotors(leftSpeed, rightSpeed);
+}
+
+void drivePivot(TurnDirection dir, unsigned long elapsedMs) {
+    int leftPower  = TURN_SPEED_LEFT;
+    int rightPower = TURN_SPEED_RIGHT;
+
+    if (elapsedMs < TURN_KICK_MS) {
+        leftPower  = MAX_MOTOR_SPEED;
+        rightPower = MAX_MOTOR_SPEED;
+    }
+
+    if (dir == TURN_RIGHT) {
+        setMotors(leftPower, -rightPower);
+    } else {
+        setMotors(-leftPower, rightPower);
+    }
+}
+
+void initGripper() {
     pinMode(GRIPPER_PIN, OUTPUT);
     digitalWrite(GRIPPER_PIN, LOW);
 }
 
-void updateGripper()
-{
-    const unsigned long now = micros();
+void setGripper(GripperState newState) {
+    gripperState = newState;
+}
 
-    if (now - lastPulseTime < PWM_PERIOD_US)
+void updateGripper() {
+    unsigned long nowUs = micros();
+    if (nowUs - lastGripperPulseUs < GRIPPER_PERIOD_US) {
         return;
+    }
+    lastGripperPulseUs = nowUs;
 
-    lastPulseTime = now;
-
-    const unsigned int pulseWidth =
-        (currentGripperState == OPEN)
-        ? OPEN_PULSE_US
-        : CLOSED_PULSE_US;
+    unsigned int pulseUs = (gripperState == GRIPPER_OPEN)
+        ? GRIPPER_OPEN_US
+        : GRIPPER_CLOSED_US;
 
     digitalWrite(GRIPPER_PIN, HIGH);
-    delayMicroseconds(pulseWidth);
+    delayMicroseconds(pulseUs);
     digitalWrite(GRIPPER_PIN, LOW);
 }
 
-void waitWithGripper(unsigned long durationMs)
-{
-    const unsigned long start = millis();
-
-    while (millis() - start < durationMs)
-    {
-        updateGripper();
-    }
-}
-
 // ============================================================================
-// PARKING CODE
+// 6. LINE SENSOR READING, CALIBRATION & PATTERN HELPERS
 // ============================================================================
 
-// =============================================
-// PARKING LINE FOLLOWING
-// =============================================
-
-void parkingFollowLine()
-{
-    int balance = 0;
-
-    for (int i = 0; i < SENSOR_COUNT; ++i)
-    {
-        const int reading = analogRead(lineSensors[i]);
-
-        const bool onBlack = BLACK_READS_LOW
-            ? reading < LINE_THRESHOLD
-            : reading > LINE_THRESHOLD;
-
-        if (onBlack)
-        {
-            balance += 2 * i - (SENSOR_COUNT - 1);
-        }
-    }
-
-    if (!A7_IS_LEFT)
-        balance = -balance;
-
-    if (balance < 0)
-    {
-        drive(APPROACH_RIGHT_PWM, 0);
-    }
-    else if (balance > 0)
-    {
-        drive(0, APPROACH_LEFT_PWM);
-    }
-    else
-    {
-        drive(APPROACH_RIGHT_PWM, APPROACH_LEFT_PWM);
+void initCalibrationBounds() {
+    for (int i = 0; i < SENSOR_COUNT; i++) {
+        sensorMin[i] = 1023;
+        sensorMax[i] = 0;
+        sensorThreshold[i] = DEFAULT_THRESHOLD;
     }
 }
 
-// =============================================
-// ULTRASONIC SENSOR
-// =============================================
-
-float readDistanceCm()
-{
-    const unsigned long previousPulse = lastPulseTime;
-
-    while (lastPulseTime == previousPulse)
-    {
-        updateGripper();
-    }
-
-    digitalWrite(TRIG_PIN, LOW);
-    delayMicroseconds(2);
-
-    digitalWrite(TRIG_PIN, HIGH);
-    delayMicroseconds(10);
-
-    digitalWrite(TRIG_PIN, LOW);
-
-    const unsigned long duration =
-        pulseIn(ECHO_PIN, HIGH, 12000);
-
-    if (duration == 0)
-        return -1.0f;
-
-    return duration * 0.0343f / 2.0f;
-}
-
-// =============================================
-// PARKING MAIN LOGIC
-// =============================================
-
-void parkingLoop()
-{
-    // Serial sensor readings
-    if (millis() - ultimaLeituraMs >= 250)
-    {
-        ultimaLeituraMs = millis();
-
-        for (int i = 0; i < SENSOR_COUNT; ++i)
-        {
-            if (i > 0)
-                Serial.print('\t');
-
-            Serial.print(analogRead(lineSensors[i]));
-        }
-
-        Serial.println();
-    }
-
-    // Parking finished: switch to maze mode.
-    if (parkingPhase == DONE)
-    {
-        startMazeMode();
-        return;
-    }
-
-    int blackCount = 0;
-    bool centerBlack = false;
-
-    for (int i = 0; i < SENSOR_COUNT; ++i)
-    {
-        int reading = analogRead(lineSensors[i]);
-
-        bool onBlack = BLACK_READS_LOW
-            ? reading < LINE_THRESHOLD
-            : reading > LINE_THRESHOLD;
-
-        if (onBlack)
-        {
-            ++blackCount;
-
-            if (i == 3 || i == 4)
-                centerBlack = true;
-        }
-    }
-
-    const unsigned long now = millis();
-
-    const bool wideBlack =
-        blackCount >= SQUARE_MIN_SENSORS;
-
-    // =================================
-    // FIND EXIT LINE
-    // =================================
-
-    if (parkingPhase == FIND_EXIT_LINE)
-    {
-        if (centerBlack && blackCount <= 4)
-        {
-            parkingPhase = CARRY;
-            parkingFollowLine();
-        }
-        else if (now - exitSearchStartMs >= EXIT_SEARCH_MS)
-        {
-            drive(0, 0);
-            parkingPhase = DONE;
-        }
-        else
-        {
-            drive(
-                APPROACH_RIGHT_PWM,
-                APPROACH_LEFT_PWM
-            );
-        }
-
-        return;
-    }
-
-    // =================================
-    // WIDE BLACK SQUARE DETECTION
-    // =================================
-
-    if (wideBlack)
-    {
-        if (!timingSquare)
-        {
-            timingSquare = true;
-            squareStartMs = now;
-        }
-
-        drive(
-            APPROACH_RIGHT_PWM,
-            APPROACH_LEFT_PWM
-        );
-
-        if (now - squareStartMs < SQUARE_CONFIRM_MS)
-            return;
-
-        timingSquare = false;
-
-        // Carry phase: stop at the next square.
-        if (parkingPhase == CARRY)
-        {
-            drive(0, 0);
-            parkingPhase = DONE;
-            return;
-        }
-
-        // =================================
-        // PICKUP SEQUENCE
-        // =================================
-
-        waitWithGripper(PICKUP_EXTRA_MS);
-
-        drive(0, 0);
-
-        setGripper(CLOSED);
-
-        waitWithGripper(GRIPPER_MOVE_MS);
-
-        // Move forward after pickup.
-        drive(
-            APPROACH_RIGHT_PWM,
-            APPROACH_LEFT_PWM
-        );
-
-        waitWithGripper(FORWARD_WT_MS);
-
-        drive(0, 0);
-
-        // =================================
-        // LEFT TURN
-        // =================================
-
-        Serial.println("Starting left turn");
-
-        drive(170, -190);
-
-        waitWithGripper(TURN_LEFT_MS);
-
-        drive(0, 0);
-
-        Serial.println("Turn ended - staying stopped");
-
-        // Parking sequence complete.
-        parkingPhase = DONE;
-
-        return;
-    }
-
-    timingSquare = false;
-
-    // =================================
-    // NORMAL PARKING MOVEMENT
-    // =================================
-
-    if (parkingPhase == APPROACH)
-    {
-        drive(
-            APPROACH_RIGHT_PWM,
-            APPROACH_LEFT_PWM
-        );
-    }
-    else
-    {
-        parkingFollowLine();
+void updateCalibrationSample() {
+    for (int i = 0; i < SENSOR_COUNT; i++) {
+        int val = analogRead(LINE_SENSOR_PINS[i]);
+        sensorRaw[i] = val;
+        if (val < sensorMin[i]) sensorMin[i] = val;
+        if (val > sensorMax[i]) sensorMax[i] = val;
     }
 }
 
-// ============================================================================
-// LINE MAZE CODE
-// ============================================================================
-
-// =============================================
-// MAZE SENSOR READING
-// =============================================
-
-void readSensors()
-{
-    for (int i = 0; i < SENSOR_COUNT; i++)
-    {
-        sensorValues[i] = analogRead(lineSensors[i]);
-
-        // 1 = black, 0 = white
-        sensorStates[i] =
-            sensorValues[i] > thresholds[i] ? 1 : 0;
-    }
-}
-
-bool allWhite()
-{
-    for (int i = 0; i < SENSOR_COUNT; i++)
-    {
-        if (sensorStates[i] == 1)
-        {
+bool allSensorsHaveContrast() {
+    for (int i = 0; i < SENSOR_COUNT; i++) {
+        if ((sensorMax[i] - sensorMin[i]) < CALIB_MIN_CONTRAST) {
             return false;
         }
     }
-
     return true;
 }
 
-bool allBlack()
-{
-    for (int i = 0; i < SENSOR_COUNT; i++)
-    {
-        if (sensorStates[i] == 0)
-        {
-            return false;
+void computeThresholdsFromBounds() {
+    long validSum = 0;
+    int validCount = 0;
+
+    for (int i = 0; i < SENSOR_COUNT; i++) {
+        if ((sensorMax[i] - sensorMin[i]) >= CALIB_MIN_CONTRAST) {
+            sensorThreshold[i] = (sensorMin[i] + sensorMax[i]) / 2;
+            validSum += sensorThreshold[i];
+            validCount++;
+        } else {
+            sensorThreshold[i] = -1; // Mark for fallback fill
         }
     }
 
-    return true;
+    int fallback = (validCount > 0) ? (int)(validSum / validCount) : DEFAULT_THRESHOLD;
+    for (int i = 0; i < SENSOR_COUNT; i++) {
+        if (sensorThreshold[i] < 0) {
+            sensorThreshold[i] = fallback;
+        }
+    }
 }
 
-bool anyBlack()
-{
-    for (int i = 0; i < SENSOR_COUNT; i++)
-    {
-        if (sensorStates[i] == 1)
-        {
-            return true;
+void evaluateSensorStatesFromRaw() {
+    blackSensorCount = 0;
+    for (int i = 0; i < SENSOR_COUNT; i++) {
+        bool isBlack = BLACK_READS_HIGH
+            ? (sensorRaw[i] > sensorThreshold[i])
+            : (sensorRaw[i] < sensorThreshold[i]);
+
+        sensorOnBlack[i] = isBlack ? 1 : 0;
+        if (isBlack) {
+            blackSensorCount++;
+        }
+    }
+}
+
+void readSensors() {
+    for (int i = 0; i < SENSOR_COUNT; i++) {
+        sensorRaw[i] = analogRead(LINE_SENSOR_PINS[i]);
+    }
+    evaluateSensorStatesFromRaw();
+}
+
+bool allWhite() {
+    return blackSensorCount == 0;
+}
+
+bool isWideBlack() {
+    return blackSensorCount >= WIDE_BLACK_MIN_SENSORS;
+}
+
+bool centerOnLine() {
+    return sensorOnBlack[3] || sensorOnBlack[4];
+}
+
+bool turnZoneOnLine() {
+    return sensorOnBlack[2] || sensorOnBlack[3] || sensorOnBlack[4] || sensorOnBlack[5];
+}
+
+bool isCleanCenterLine() {
+    return !sensorOnBlack[0] && !sensorOnBlack[7] && centerOnLine() && (blackSensorCount <= 4);
+}
+
+bool rightBranchDetected() {
+    return !sensorOnBlack[0] && !sensorOnBlack[1] &&
+            sensorOnBlack[4] &&  sensorOnBlack[5] &&
+            sensorOnBlack[6] &&  sensorOnBlack[7];
+}
+
+bool leftBranchDetected() {
+    return  sensorOnBlack[0] &&  sensorOnBlack[1] &&
+            sensorOnBlack[2] &&  sensorOnBlack[3] &&
+           !sensorOnBlack[6] && !sensorOnBlack[7];
+}
+
+void updateEdgeHint() {
+    if (sensorOnBlack[6] && sensorOnBlack[7] && !sensorOnBlack[0]) {
+        lastEdgeHint = TURN_RIGHT;
+        lastEdgeHintMs = millis();
+    } else if (sensorOnBlack[0] && sensorOnBlack[1] && !sensorOnBlack[7]) {
+        lastEdgeHint = TURN_LEFT;
+        lastEdgeHintMs = millis();
+    }
+}
+
+void followLinePD(int baseSpeed) {
+    int weightedSum = 0;
+    int activeCount = 0;
+
+    for (int i = 0; i < SENSOR_COUNT; i++) {
+        if (sensorOnBlack[i]) {
+            weightedSum += SENSOR_WEIGHTS[i];
+            activeCount++;
         }
     }
 
-    return false;
-}
-
-// Narrow center check: used to decide if the line continues straight
-bool centerOnLine()
-{
-    return sensorStates[3] == 1 ||
-           sensorStates[4] == 1;
-}
-
-// Wider zone used while rotating, so the new line is caught even if
-// the pivot point is slightly off the center of the intersection
-bool turnZoneOnLine()
-{
-    return sensorStates[2] == 1 ||
-           sensorStates[3] == 1 ||
-           sensorStates[4] == 1 ||
-           sensorStates[5] == 1;
-}
-
-// =============================================
-// TURN PATTERN DETECTION (tolerant)
-// =============================================
-
-// Right branch/corner: right half black, left edge white.
-// Matches 00001111, 00011111, 00111111.
-bool rightTurnDetected()
-{
-    return
-        sensorStates[0] == 0 &&
-        sensorStates[1] == 0 &&
-        sensorStates[4] == 1 &&
-        sensorStates[5] == 1 &&
-        sensorStates[6] == 1 &&
-        sensorStates[7] == 1;
-}
-
-// Left branch/corner: left half black, right edge white.
-// Matches 11110000, 11111000, 11111100.
-bool leftTurnDetected()
-{
-    return
-        sensorStates[0] == 1 &&
-        sensorStates[1] == 1 &&
-        sensorStates[2] == 1 &&
-        sensorStates[3] == 1 &&
-        sensorStates[6] == 0 &&
-        sensorStates[7] == 0;
-}
-
-// Remember which side an edge sensor last touched a line.
-// Used to recognise a corner we missed (see the all-white case).
-void updateEdgeHint()
-{
-    if (sensorStates[6] == 1 &&
-        sensorStates[7] == 1 &&
-        sensorStates[0] == 0)
-    {
-        lastEdgeHint = RIGHT;
-        lastEdgeHintTime = millis();
-    }
-    else if (sensorStates[0] == 1 &&
-             sensorStates[1] == 1 &&
-             sensorStates[7] == 0)
-    {
-        lastEdgeHint = LEFT;
-        lastEdgeHintTime = millis();
-    }
-}
-
-// =============================================
-// LINE POSITION
-// =============================================
-
-float calculatePosition()
-{
-    int total = 0;
-    int activeSensors = 0;
-
-    for (int i = 0; i < SENSOR_COUNT; i++)
-    {
-        if (sensorStates[i] == 1)
-        {
-            total += sensorWeights[i];
-            activeSensors++;
-        }
-    }
-
-    if (activeSensors == 0)
-    {
-        return 999;
-    }
-
-    return (float)total / activeSensors;
-}
-
-// =============================================
-// MAZE FOLLOW LINE
-// =============================================
-
-void followLine()
-{
-    linePosition = calculatePosition();
-
-    if (linePosition == 999)
-    {
-        stopMotors();
+    if (activeCount == 0) {
+        driveStraightBalanced(baseSpeed);
         return;
     }
 
-    error = linePosition - CENTER_OFFSET;
-    correction = Kp * error;
+    float error = (float)weightedSum / (float)activeCount;
 
-    rightMotorSpeed =
-        RIGHT_BASE_SPEED - correction;
+    static float derivative = 0.0f;
+    unsigned long now = millis();
+    if (now - lastDerivativeMs >= DERIVATIVE_DT_MS) {
+        derivative = error - lastLineError;
+        lastLineError = error;
+        lastDerivativeMs = now;
+    }
 
-    leftMotorSpeed =
-        LEFT_BASE_SPEED + correction;
+    float correction = (LINE_KP * error) + (LINE_KD * derivative);
 
-    rightMotorSpeed = constrain(
-        rightMotorSpeed, MIN_SPEED, MAX_SPEED
-    );
+    int leftSpeed  = (int)(baseSpeed + LEFT_MOTOR_TRIM  + correction);
+    int rightSpeed = (int)(baseSpeed + RIGHT_MOTOR_TRIM - correction);
 
-    leftMotorSpeed = constrain(
-        leftMotorSpeed, MIN_SPEED, MAX_SPEED
-    );
+    leftSpeed  = constrain(leftSpeed,  MIN_FOLLOW_SPEED, MAX_MOTOR_SPEED);
+    rightSpeed = constrain(rightSpeed, MIN_FOLLOW_SPEED, MAX_MOTOR_SPEED);
 
-    setMotor(
-        RIGHT_FORWARD,
-        RIGHT_BACKWARD,
-        rightMotorSpeed
-    );
-
-    setMotor(
-        LEFT_FORWARD,
-        LEFT_BACKWARD,
-        leftMotorSpeed
-    );
+    setMotors(leftSpeed, rightSpeed);
 }
 
-// =============================================
-// START A TURN (rotation)
-// =============================================
+// ============================================================================
+// 7. STATE TRANSITION & DIAGNOSTIC HELPERS
+// ============================================================================
 
-void startTurn(int direction, bool waitForClear, unsigned long timeout)
-{
-    currentTurnDirection = direction;
-    currentTurnTimeout = timeout;
-
-    turnWaitForClear = waitForClear;
-    turnLineCleared = !waitForClear;
-
-    // Timeout and kick are both counted from the start of the rotation
-    stateStartTime = millis();
-
-    robotState = TURNING;
+void resetMazeTimers() {
+    wideBlackTimerActive = false;
+    branchTimerActive = false;
+    deadEndTimerActive = false;
+    pendingBranchDir = TURN_NONE;
 }
 
-// =============================================
-// START A PAUSE BEFORE TURNING
-// =============================================
+void enterState(RobotState nextState, const __FlashStringHelper *label) {
+    currentState = nextState;
+    stateStartMs = millis();
+    Serial.print(F("[STATE] "));
+    Serial.println(label);
+}
 
-void startPauseBeforeTurn(
-    int direction,
-    bool waitForClear,
-    unsigned long timeout
-)
-{
-    currentTurnDirection = direction;
-    currentTurnTimeout = timeout;
-
+void startMazeTurn(TurnDirection dir, bool waitForClear, unsigned long minMs, unsigned long timeoutMs) {
+    activeTurnDir = dir;
     turnWaitForClear = waitForClear;
     turnLineCleared = !waitForClear;
+    activeTurnMinMs = minMs;
+    activeTurnTimeoutMs = timeoutMs;
 
-    stateStartTime = millis();
-
-    robotState = PAUSING_BEFORE_TURN;
-
+    resetMazeTimers();
+    lastEdgeHint = TURN_NONE;
     stopMotors();
+    enterState(STATE_MAZE_PAUSE_BEFORE_TURN, F("MAZE_PAUSE_BEFORE_TURN"));
 }
 
-// =============================================
-// START DRIVING FORWARD BEFORE THE TURN
-// skipIfLineAhead = true: if a line continues straight after the
-// advance, cancel the turn and keep going straight instead.
-// =============================================
-
-void startAdvanceBeforeTurn(
-    int direction,
-    bool waitForClear,
-    unsigned long timeout,
-    bool skipIfLineAhead
-)
-{
-    currentTurnDirection = direction;
-    currentTurnTimeout = timeout;
-
-    turnWaitForClear = waitForClear;
-    turnLineCleared = !waitForClear;
-
-    advanceSkipIfLineAhead = skipIfLineAhead;
-
-    stateStartTime = millis();
-
-    robotState = ADVANCING_BEFORE_TURN;
+void printCalibrationReport() {
+    Serial.println(F("--- Calibration Complete (Left A7 -> Right A0) ---"));
+    for (int i = 0; i < SENSOR_COUNT; i++) {
+        Serial.print(F("S"));
+        Serial.print(i);
+        Serial.print(F(" min="));
+        Serial.print(sensorMin[i]);
+        Serial.print(F(" max="));
+        Serial.print(sensorMax[i]);
+        Serial.print(F(" thr="));
+        Serial.println(sensorThreshold[i]);
+    }
+    unsigned long lTicks = 0, rTicks = 0;
+    readEncoders(lTicks, rTicks);
+    Serial.print(F("Calibration encoder ticks: L="));
+    Serial.print(lTicks);
+    Serial.print(F(" R="));
+    Serial.println(rTicks);
 }
 
-// =============================================
-// ADVANCE STATE
-// =============================================
+void debugPrintSensorsIfEnabled() {
+    if (!DEBUG_PRINT_SENSORS) return;
 
-void handleAdvance()
-{
-    // Drive straight so the wheels end up over the intersection
-    setMotor(
-        RIGHT_FORWARD,
-        RIGHT_BACKWARD,
-        RIGHT_BASE_SPEED
-    );
+    unsigned long now = millis();
+    if (now - lastDebugPrintMs < 250) return;
+    lastDebugPrintMs = now;
 
-    setMotor(
-        LEFT_FORWARD,
-        LEFT_BACKWARD,
-        LEFT_BASE_SPEED
-    );
-
-    if (millis() - stateStartTime >= ADVANCE_BEFORE_TURN_MS)
-    {
-        // Non-preferred side: if the line continues straight, go straight
-        if (advanceSkipIfLineAhead && centerOnLine())
-        {
-            Serial.println("Line ahead - going straight");
-
-            ignoreJunctionsUntil = millis() + STRAIGHT_IGNORE_MS;
-
-            whiteTimerRunning = false;
-            blackTimerRunning = false;
-            turnPatternTimerRunning = false;
-            lastEdgeHint = 0;
-
-            robotState = FOLLOWING_LINE;
-            return;
-        }
-
-        startPauseBeforeTurn(
-            currentTurnDirection,
-            turnWaitForClear,
-            currentTurnTimeout
-        );
+    for (int i = 0; i < SENSOR_COUNT; i++) {
+        if (i > 0) Serial.print('\t');
+        Serial.print(sensorRaw[i]);
     }
+    Serial.print(F(" | blk="));
+    Serial.println(blackSensorCount);
 }
 
-// =============================================
-// TURNING STATE
-// =============================================
+// ============================================================================
+// 8. STATE HANDLERS
+// ============================================================================
 
-void handleTurning()
-{
-    // Safety timeout
-    if (millis() - stateStartTime >= currentTurnTimeout)
-    {
-        stopMotors();
+void handleWaitForStart() {
+    // Future HC-12 wireless start hook: wait for start command here before transitioning.
+    initCalibrationBounds();
+    calibLineTimerActive = false;
+    resetEncoders();
+    enterState(STATE_CALIBRATE_ZEBRA, F("CALIBRATE_ZEBRA"));
+}
 
-        Serial.println("Turn TIMEOUT");
+void handleCalibrateZebra() {
+    driveStraightBalanced(CALIB_SPEED);
+    updateCalibrationSample();
 
-        pendingTurn = 0;
-        waitingForTurn = false;
-        lastEdgeHint = 0;
+    unsigned long elapsed = millis() - stateStartMs;
 
-        robotState = FOLLOWING_LINE;
-        return;
-    }
+    // Once all sensors have valid black/white contrast and min time elapsed,
+    // wait for the single center lead-in line after the zebra bars.
+    if (elapsed >= CALIB_MIN_MS && allSensorsHaveContrast()) {
+        computeThresholdsFromBounds();
+        evaluateSensorStatesFromRaw();
 
-    // Check sensors (wider zone than the straight-ahead check)
-    if (!turnLineCleared)
-    {
-        if (!turnZoneOnLine())
-        {
-            turnLineCleared = true;
-        }
-    }
-    else
-    {
-        // Stop when the middle zone finds the new line
-        if (turnZoneOnLine())
-        {
-            stopMotors();
-
-            Serial.print("Turn took ms: ");
-            Serial.println(millis() - stateStartTime);
-
-            pendingTurn = 0;
-            waitingForTurn = false;
-
-            whiteTimerRunning = false;
-            blackTimerRunning = false;
-            turnPatternTimerRunning = false;
-            lastEdgeHint = 0;
-
-            robotState = FOLLOWING_LINE;
-            return;
+        if (isCleanCenterLine()) {
+            if (!calibLineTimerActive) {
+                calibLineTimerActive = true;
+                calibLineStartMs = millis();
+            } else if (millis() - calibLineStartMs >= CALIB_LINE_CONFIRM_MS) {
+                printCalibrationReport();
+                pickupSquareTimerActive = false;
+                lastLineError = 0.0f;
+                enterState(STATE_APPROACH_PICKUP, F("APPROACH_PICKUP"));
+                return;
+            }
+        } else {
+            calibLineTimerActive = false;
         }
     }
 
-    // Full power at the start to break the motors free, then the turn speeds
-    int rightPower = TURN_RIGHT_MOTOR_SPEED;
-    int leftPower = TURN_LEFT_MOTOR_SPEED;
-
-    if (millis() - stateStartTime < TURN_KICK_MS)
-    {
-        rightPower = 255;
-        leftPower = 255;
-    }
-
-    // Rotate in place: wheels turn in opposite directions
-    if (currentTurnDirection == RIGHT)
-    {
-        setMotor(
-            RIGHT_FORWARD,
-            RIGHT_BACKWARD,
-            -rightPower
-        );
-
-        setMotor(
-            LEFT_FORWARD,
-            LEFT_BACKWARD,
-            leftPower
-        );
-    }
-    else
-    {
-        setMotor(
-            RIGHT_FORWARD,
-            RIGHT_BACKWARD,
-            rightPower
-        );
-
-        setMotor(
-            LEFT_FORWARD,
-            LEFT_BACKWARD,
-            -leftPower
-        );
+    // Safety fallback so calibration always finishes
+    if (elapsed >= CALIB_MAX_MS) {
+        computeThresholdsFromBounds();
+        Serial.println(F("[WARN] Calibration reached max time; proceeding with recorded bounds."));
+        printCalibrationReport();
+        pickupSquareTimerActive = false;
+        lastLineError = 0.0f;
+        enterState(STATE_APPROACH_PICKUP, F("APPROACH_PICKUP"));
     }
 }
 
-// =============================================
-// PAUSE STATE
-// =============================================
-
-void handlePause()
-{
-    stopMotors();
-
-    if (millis() - stateStartTime >= TURN_PAUSE)
-    {
-        startTurn(
-            currentTurnDirection,
-            turnWaitForClear,
-            currentTurnTimeout
-        );
-    }
-}
-
-// =============================================
-// HANDLE CROSSROAD
-// Right-hand wall rule: always take the preferred side.
-// =============================================
-
-void handleCrossroad()
-{
-    Serial.println("Crossroad");
-
-    pendingTurn = 0;
-    waitingForTurn = false;
-    lastEdgeHint = 0;
-
-    startAdvanceBeforeTurn(
-        PREFERRED_TURN,
-        true,
-        TURN_TIMEOUT,
-        false              // always turn at a crossroad
-    );
-}
-
-// =============================================
-// HANDLE DEAD END
-// =============================================
-
-void handleDeadEnd()
-{
-    Serial.println("Dead end");
-
-    // U-turn (no advance, there is no line ahead)
-    pendingTurn = 0;
-    waitingForTurn = false;
-    lastEdgeHint = 0;
-
-    startPauseBeforeTurn(
-        U_TURN_DIRECTION,
-        false,
-        UTURN_TIMEOUT
-    );
-}
-
-// =============================================
-// EXECUTE REMEMBERED TURN (no longer used)
-// =============================================
-
-void executeRememberedTurn()
-{
-    if (pendingTurn == LEFT || pendingTurn == RIGHT)
-    {
-        startPauseBeforeTurn(
-            pendingTurn,
-            false,
-            TURN_TIMEOUT
-        );
-    }
-
-    waitingForTurn = false;
-}
-
-// =============================================
-// MAZE MAIN LOGIC
-// =============================================
-
-void mazeLoop()
-{
+void handleApproachPickup() {
     readSensors();
 
-    // =================================
-    // 1. STARTUP
-    // =================================
+    if (isWideBlack()) {
+        if (!pickupSquareTimerActive) {
+            pickupSquareTimerActive = true;
+            pickupSquareStartMs = millis();
+            resetEncoders();
+        }
+        driveStraightBalanced(APPROACH_SPEED);
 
-    if (robotState == WAITING_FOR_LINE)
-    {
-        if (anyBlack())
-        {
-            hasFoundLine = true;
-            robotState = FOLLOWING_LINE;
+        if (millis() - pickupSquareStartMs >= PICKUP_CONFIRM_MS) {
+            pickupSquareTimerActive = false;
             stopMotors();
+            setGripper(GRIPPER_CLOSED);
+            enterState(STATE_PICKUP_CLOSE, F("PICKUP_CLOSE"));
         }
-        else
-        {
-            setMotor(
-                RIGHT_FORWARD,
-                RIGHT_BACKWARD,
-                RIGHT_BASE_SPEED
-            );
-
-            setMotor(
-                LEFT_FORWARD,
-                LEFT_BACKWARD,
-                LEFT_BASE_SPEED
-            );
-
-            return;
-        }
-    }
-
-    // =================================
-    // 2. HANDLE ADVANCE (before turn)
-    // =================================
-
-    if (robotState == ADVANCING_BEFORE_TURN)
-    {
-        handleAdvance();
         return;
     }
 
-    // =================================
-    // 3. HANDLE PAUSE
-    // =================================
+    pickupSquareTimerActive = false;
+    followLinePD(APPROACH_SPEED);
+}
 
-    if (robotState == PAUSING_BEFORE_TURN)
-    {
-        handlePause();
+void handlePickupClose() {
+    stopMotors();
+    if (millis() - stateStartMs >= GRIPPER_MOVE_MS) {
+        resetEncoders();
+        enterState(STATE_PICKUP_ADVANCE, F("PICKUP_ADVANCE"));
+    }
+}
+
+void handlePickupAdvance() {
+    driveStraightBalanced(APPROACH_SPEED);
+
+    if (millis() - stateStartMs >= PICKUP_ADVANCE_MS) {
+        stopMotors();
+        enterState(STATE_PICKUP_TURN_LEFT, F("PICKUP_TURN_LEFT"));
+    }
+}
+
+void handlePickupTurnLeft() {
+    readSensors();
+    unsigned long elapsed = millis() - stateStartMs;
+
+    if (elapsed >= TURN_TIMEOUT_MS) {
+        stopMotors();
+        Serial.println(F("[WARN] Pickup left turn timeout; entering maze."));
+        resetMazeTimers();
+        ignoreJunctionsUntilMs = millis() + POST_TURN_IGNORE_MS;
+        enterState(STATE_MAZE_FOLLOW, F("MAZE_FOLLOW"));
         return;
     }
 
-    // =================================
-    // 4. HANDLE TURNING
-    // =================================
-
-    if (robotState == TURNING)
-    {
-        handleTurning();
+    // Wait past minimum turn time (clearing square and painted arrow),
+    // then snap onto the narrow maze entry line.
+    if (elapsed >= PICKUP_MIN_TURN_MS && isCleanCenterLine()) {
+        stopMotors();
+        resetMazeTimers();
+        lastEdgeHint = TURN_NONE;
+        lastLineError = 0.0f;
+        ignoreJunctionsUntilMs = millis() + POST_TURN_IGNORE_MS;
+        enterState(STATE_MAZE_FOLLOW, F("MAZE_FOLLOW"));
         return;
     }
 
-    // =================================
-    // 5. JUST WENT STRAIGHT THROUGH A JUNCTION:
-    //    ignore junction patterns for a moment
-    // =================================
+    drivePivot(TURN_LEFT, elapsed);
+}
 
-    if (millis() < ignoreJunctionsUntil)
-    {
-        followLine();
+void handleMazeFollow() {
+    readSensors();
+    unsigned long now = millis();
+
+    // Brief cooldown after going straight or completing a turn
+    if (now < ignoreJunctionsUntilMs) {
+        followLinePD(MAZE_BASE_SPEED);
         return;
     }
 
-    // Remember which side an edge sensor touched a line
     updateEdgeHint();
 
-    // =================================
-    // 6. ALL BLACK = CROSSROAD (always preferred side)
-    // =================================
+    // 1. Wide black -> could be T-junction, 4-way crossroad, or EXIT square
+    if (isWideBlack()) {
+        branchTimerActive = false;
+        deadEndTimerActive = false;
 
-    if (allBlack())
-    {
-        if (!blackTimerRunning)
-        {
-            blackStartTime = millis();
-            blackTimerRunning = true;
+        if (!wideBlackTimerActive) {
+            wideBlackTimerActive = true;
+            wideBlackStartMs = now;
+            resetEncoders();
         }
+        driveStraightBalanced(MAZE_BASE_SPEED);
 
-        if (millis() - blackStartTime >= CROSSROAD_CONFIRM_TIME)
-        {
-            handleCrossroad();
+        if (now - wideBlackStartMs >= WIDE_BLACK_CONFIRM_MS) {
+            wideBlackTimerActive = false;
+            resetEncoders();
+            enterState(STATE_MAZE_VERIFY_WIDE_BLACK, F("MAZE_VERIFY_WIDE_BLACK"));
         }
-
         return;
     }
-    else
-    {
-        blackTimerRunning = false;
+    wideBlackTimerActive = false;
+
+    // 2. Single-side 90-degree branch or corner
+    TurnDirection detectedDir = TURN_NONE;
+    if (rightBranchDetected()) {
+        detectedDir = TURN_RIGHT;
+    } else if (leftBranchDetected()) {
+        detectedDir = TURN_LEFT;
     }
 
-    // =================================
-    // 7. CORNER / BRANCH PATTERN
-    //    Right side black -> right, left side black -> left
-    //    Preferred side: always turn.
-    //    Other side: turn only if there is no line straight ahead.
-    // =================================
+    if (detectedDir != TURN_NONE) {
+        deadEndTimerActive = false;
 
-    int detectedTurn = 0;
-
-    if (rightTurnDetected())
-        detectedTurn = RIGHT;
-    else if (leftTurnDetected())
-        detectedTurn = LEFT;
-
-    if (detectedTurn != 0)
-    {
-        // Restart the timer if the pattern just appeared or changed side
-        if (!turnPatternTimerRunning ||
-            detectedTurn != turnPatternDirection)
-        {
-            turnPatternStartTime = millis();
-            turnPatternDirection = detectedTurn;
-            turnPatternTimerRunning = true;
+        if (!branchTimerActive || detectedDir != pendingBranchDir) {
+            branchTimerActive = true;
+            pendingBranchDir = detectedDir;
+            branchStartMs = now;
+            resetEncoders();
         }
+        driveStraightBalanced(MAZE_BASE_SPEED);
 
-        // Pattern held long enough: advance a bit, then decide / rotate
-        if (millis() - turnPatternStartTime >= TURN_CONFIRM_TIME)
-        {
-            turnPatternTimerRunning = false;
-            lastEdgeHint = 0;
+        if (now - branchStartMs >= BRANCH_CONFIRM_MS) {
+            branchTimerActive = false;
+            resetEncoders();
+            enterState(STATE_MAZE_VERIFY_BRANCH, F("MAZE_VERIFY_BRANCH"));
+        }
+        return;
+    }
+    branchTimerActive = false;
 
-            Serial.println(
-                detectedTurn == RIGHT
-                ? "Corner pattern: RIGHT"
-                : "Corner pattern: LEFT"
-            );
-
-            startAdvanceBeforeTurn(
-                detectedTurn,
-                true,                          // wait for the old line to clear
-                TURN_TIMEOUT,
-                detectedTurn != PREFERRED_TURN // other side: skip if line ahead
-            );
+    // 3. All white -> missed sharp corner or dead end
+    if (allWhite()) {
+        if (lastEdgeHint != TURN_NONE && (now - lastEdgeHintMs <= EDGE_MEMORY_MS)) {
+            TurnDirection recoveryDir = lastEdgeHint;
+            lastEdgeHint = TURN_NONE;
+            Serial.println(F("[MAZE] Missed corner recovery"));
+            startMazeTurn(recoveryDir, false, 120, TURN_TIMEOUT_MS);
             return;
         }
 
-        followLine();
+        if (!deadEndTimerActive) {
+            deadEndTimerActive = true;
+            deadEndStartMs = now;
+            resetEncoders();
+        }
+        driveStraightBalanced(DEADEND_CHECK_SPD);
+
+        if (now - deadEndStartMs >= DEADEND_CONFIRM_MS) {
+            Serial.println(F("[MAZE] Dead end -> U-turn"));
+            startMazeTurn(U_TURN_DIRECTION, false, UTURN_MIN_TURN_MS, UTURN_TIMEOUT_MS);
+        }
         return;
     }
-<<<<<<< HEAD
-    else
-    {
-        turnPatternTimerRunning = false;
-=======
-  }
+    deadEndTimerActive = false;
 
-  // No black detected
-  if (activeSensors == 0) {
-    return 999;
-  }
-
-  // All black: treat as a marker
-  if (activeSensors == SENSOR_COUNT) {
-    return CENTER_OFFSET;
-  }
-
-  return (float)total / activeSensors;
+    // 4. Normal line following
+    followLinePD(MAZE_BASE_SPEED);
 }
 
-// =====================================
-// FOLLOW LINE
-// =====================================
+void handleMazeVerifyWideBlack() {
+    driveStraightBalanced(MAZE_BASE_SPEED);
 
-void followLine() {
-  error = linePosition - CENTER_OFFSET;
-
-  // Detect a sharp turn
-  if (error <= -2.0 || error >= 2.0) {
-    sharpTurnUntil = millis() + SHARP_SENSITIVITY_TIME;
-  }
-
-  // Check whether sharp-turn mode is active
-  bool sharpMode = (long)(sharpTurnUntil - millis()) > 0;
-
-  // React faster during sharp turns
-  float filterStrength = sharpMode
-                           ? SHARP_FILTER_STRENGTH
-                           : FILTER_STRENGTH;
-
-  filteredError += filterStrength * (error - filteredError);
-
-  // Stronger steering during sharp turns
-  float steeringStrength = sharpMode
-                             ? SHARP_KP
-                             : Kp;
-
-  correction = steeringStrength * filteredError;
-
-  // Extra correction for right turns
-  if (filteredError > 2.0) {
-    correction *= 1.25;
-  }
-
-  // Remember the last direction
-  if (filteredError < -0.5) {
-    lastLineDirection = -1;
-  } else if (filteredError > 0.5) {
-    lastLineDirection = 1;
-  }
-
-  // Speed boost only on straight sections
-  int boost = 0;
-
-  if (filteredError > -1.0 && filteredError < 1.0 && !sharpMode) {
-    boost = STRAIGHT_BOOST;
-  }
-
-  // Calculate motor speeds
-  rightMotorSpeed =
-    RIGHT_BASE_SPEED + boost - correction;
-
-  leftMotorSpeed =
-    LEFT_BASE_SPEED + boost + correction;
-
-  // Allow tighter turns without reversing
-  rightMotorSpeed = constrain(
-    rightMotorSpeed, MIN_SPEED, MAX_SPEED);
-
-  leftMotorSpeed = constrain(
-    leftMotorSpeed, MIN_SPEED, MAX_SPEED);
-
-  setMotor(
-    RIGHT_FORWARD,
-    RIGHT_BACKWARD,
-    rightMotorSpeed);
-
-  setMotor(
-    LEFT_FORWARD,
-    LEFT_BACKWARD,
-    leftMotorSpeed);
-}
-
-// =====================================
-// RECOVER LOST LINE
-// =====================================
-
-void recoverLine() {
-  if (lostLineTime == 0) {
-    lostLineTime = millis();
-  }
-
-  // Briefly continue previous movement
-  if (millis() - lostLineTime < GAP_GRACE_TIME) {
-    return;
-  }
-
-  // Sharper recovery in last known direction
-  if (lastLineDirection < 0) {
-    rightMotorSpeed = SEARCH_FAST;
-    leftMotorSpeed = SEARCH_SLOW;
-  } else if (lastLineDirection > 0) {
-    rightMotorSpeed = SEARCH_SLOW;
-    leftMotorSpeed = SEARCH_FAST;
-  } else {
-    rightMotorSpeed = RIGHT_BASE_SPEED;
-    leftMotorSpeed = LEFT_BASE_SPEED;
-  }
-
-  setMotor(RIGHT_FORWARD, RIGHT_BACKWARD, rightMotorSpeed);
-  setMotor(LEFT_FORWARD, LEFT_BACKWARD, leftMotorSpeed);
-}
-
-bool allSensorsBlack() {
-  for (int i = 0; i < SENSOR_COUNT; i++) {
-    if (sensorStates[i] == 0) {
-      return false;
+    if (millis() - stateStartMs < EXIT_VERIFY_ADVANCE_MS) {
+        return;
     }
-  }
 
-  return true;
+    readSensors();
+
+    // Still wide black after crossing a tape width -> confirmed EXIT black square!
+    if (isWideBlack()) {
+        stopMotors();
+        setGripper(GRIPPER_OPEN);
+        enterState(STATE_RELEASE_AND_STOP, F("RELEASE_AND_STOP (EXIT FOUND)"));
+        return;
+    }
+
+    // Otherwise it was a T-junction or 4-way crossroad, and the wheels are now centered on it.
+    bool lineAhead = turnZoneOnLine();
+    Serial.println(lineAhead ? F("[MAZE] 4-way crossroad") : F("[MAZE] T-junction"));
+    startMazeTurn(PREFERRED_TURN, lineAhead, NORMAL_MIN_TURN_MS, TURN_TIMEOUT_MS);
 }
 
-// =====================================
-// SETUP
-// =====================================
+void handleMazeVerifyBranch() {
+    driveStraightBalanced(MAZE_BASE_SPEED);
+
+    if (millis() - stateStartMs < BRANCH_ADVANCE_MS) {
+        return;
+    }
+
+    readSensors();
+
+    // Safety check: crooked approach onto the exit black square
+    if (isWideBlack()) {
+        stopMotors();
+        setGripper(GRIPPER_OPEN);
+        enterState(STATE_RELEASE_AND_STOP, F("RELEASE_AND_STOP (EXIT FOUND)"));
+        return;
+    }
+
+    bool lineAhead = turnZoneOnLine();
+
+    if (pendingBranchDir == PREFERRED_TURN) {
+        Serial.println(F("[MAZE] Preferred branch -> turning"));
+        startMazeTurn(pendingBranchDir, lineAhead, NORMAL_MIN_TURN_MS, TURN_TIMEOUT_MS);
+    } else if (lineAhead) {
+        Serial.println(F("[MAZE] Non-preferred branch with line ahead -> straight"));
+        resetMazeTimers();
+        lastEdgeHint = TURN_NONE;
+        ignoreJunctionsUntilMs = millis() + STRAIGHT_IGNORE_MS;
+        enterState(STATE_MAZE_FOLLOW, F("MAZE_FOLLOW"));
+    } else {
+        Serial.println(F("[MAZE] Forced 90-deg corner -> turning"));
+        startMazeTurn(pendingBranchDir, false, NORMAL_MIN_TURN_MS, TURN_TIMEOUT_MS);
+    }
+}
+
+void handleMazePauseBeforeTurn() {
+    stopMotors();
+    if (millis() - stateStartMs >= TURN_PAUSE_MS) {
+        enterState(STATE_MAZE_TURN, F("MAZE_TURN"));
+    }
+}
+
+void handleMazeTurn() {
+    readSensors();
+    unsigned long elapsed = millis() - stateStartMs;
+
+    if (elapsed >= activeTurnTimeoutMs) {
+        stopMotors();
+        Serial.println(F("[WARN] Turn timeout; resuming line follow."));
+        resetMazeTimers();
+        ignoreJunctionsUntilMs = millis() + POST_TURN_IGNORE_MS;
+        enterState(STATE_MAZE_FOLLOW, F("MAZE_FOLLOW"));
+        return;
+    }
+
+    if (!turnLineCleared) {
+        if (!turnZoneOnLine()) {
+            turnLineCleared = true;
+        }
+    } else if (elapsed >= activeTurnMinMs && centerOnLine()) {
+        stopMotors();
+        resetMazeTimers();
+        lastEdgeHint = TURN_NONE;
+        lastLineError = 0.0f;
+        ignoreJunctionsUntilMs = millis() + POST_TURN_IGNORE_MS;
+        enterState(STATE_MAZE_FOLLOW, F("MAZE_FOLLOW"));
+        return;
+    }
+
+    drivePivot(activeTurnDir, elapsed);
+}
+
+void handleReleaseAndStop() {
+    stopMotors();
+    // Stay halted permanently while loop() continues pulsing the gripper open.
+}
+
+// ============================================================================
+// 9. ARDUINO SETUP & MAIN LOOP
+// ============================================================================
 
 void setup() {
-  Serial.begin(9600);
+    Serial.begin(115200);
+    Serial.println(F("=== Relaybot Maze Program Starting ==="));
 
-  pinMode(RIGHT_FORWARD, OUTPUT);
-  pinMode(RIGHT_BACKWARD, OUTPUT);
-  pinMode(LEFT_FORWARD, OUTPUT);
-  pinMode(LEFT_BACKWARD, OUTPUT);
+    pinMode(RIGHT_FWD_PIN, OUTPUT);
+    pinMode(RIGHT_REV_PIN, OUTPUT);
+    pinMode(LEFT_FWD_PIN,  OUTPUT);
+    pinMode(LEFT_REV_PIN,  OUTPUT);
+    stopMotors();
 
-  // Ultrasonic sensor pins
-  pinMode(TRIG_PIN, OUTPUT);
-  pinMode(ECHO_PIN, INPUT);
+    initEncoders();
+    initGripper();
 
-  digitalWrite(TRIG_PIN, LOW);
+    // Open gripper fully on startup
+    setGripper(GRIPPER_OPEN);
+    unsigned long openStart = millis();
+    while (millis() - openStart < GRIPPER_MOVE_MS) {
+        updateGripper();
+    }
 
-  // Allow the first line-sensor reading immediately.
-  lastSensorReadTime = millis() - SENSOR_INTERVAL;
-
-  stopMotors();
-  initGripper();
-  setGripper(OPEN);
-  waitWithGripper(GRIPPER_MOVE_MS);
+    enterState(STATE_WAIT_FOR_START, F("WAIT_FOR_START"));
 }
-
-// =====================================
-// MAIN LOOP
-// =====================================
 
 void loop() {
-  // If the robot has finished reversing, remain stopped
-  if (reverseFinished) {
-    stopMotors();
-    return;
-  }
-
-  // If the all-black stop condition was triggered
-  if (stoppedOnAllBlack) {
-    // Wait briefly before reversing
-    if (!reverseStarted) {
-      if (millis() - stopTime >= REVERSE_DELAY) {
-        // Reverse both motors
-        setMotor(
-          RIGHT_FORWARD,
-          RIGHT_BACKWARD,
-          -RIGHT_BASE_SPEED);
-
-        setMotor(
-          LEFT_FORWARD,
-          LEFT_BACKWARD,
-          -LEFT_BASE_SPEED);
-
-        reverseStarted = true;
-        stopTime = millis();
-      }
-
-      return;
->>>>>>> f795cec3b7b532a158544ce4c679673b29333345
-    }
-
-    // =================================
-    // 8. ALL WHITE = MISSED CORNER OR DEAD END
-    // =================================
-
-    if (allWhite())
-    {
-        // A side edge touched a line a moment ago and now everything is
-        // white: that was a corner we missed, not a dead end. Turn that way.
-        if (lastEdgeHint != 0 &&
-            millis() - lastEdgeHintTime <= EDGE_MEMORY_MS)
-        {
-            Serial.println(
-                lastEdgeHint == RIGHT
-                ? "Missed corner recovered: RIGHT"
-                : "Missed corner recovered: LEFT"
-            );
-
-            const int hintedTurn = lastEdgeHint;
-            lastEdgeHint = 0;
-
-            whiteTimerRunning = false;
-
-            startAdvanceBeforeTurn(
-                hintedTurn,
-                false,         // sensors are already on white
-                TURN_TIMEOUT,
-                false
-            );
-            return;
-        }
-
-        if (!whiteTimerRunning)
-        {
-            whiteStartTime = millis();
-            whiteTimerRunning = true;
-        }
-
-        if (millis() - whiteStartTime >= DEADEND_CONFIRM_TIME)
-        {
-            handleDeadEnd();
-        }
-
-        return;
-    }
-    else
-    {
-        whiteTimerRunning = false;
-    }
-
-    // =================================
-    // 9. FOLLOW LINE
-    // =================================
-
-    followLine();
-<<<<<<< HEAD
-}
-
-// ============================================================================
-// SETUP
-// ============================================================================
-
-void setup()
-{
-    Serial.begin(115200);
-
-    Serial.println("A7\tA6\tA5\tA4\tA3\tA2\tA1\tA0");
-
-    pinMode(RIGHT_FORWARD_PIN, OUTPUT);
-    pinMode(RIGHT_REVERSE_PIN, OUTPUT);
-    pinMode(LEFT_FORWARD_PIN, OUTPUT);
-    pinMode(LEFT_REVERSE_PIN, OUTPUT);
-
-    drive(0, 0);
-
-    initGripper();
-    setGripper(OPEN);
-    waitWithGripper(GRIPPER_MOVE_MS);
-
-    randomSeed(analogRead(A0) ^ micros());
-
-    Serial.println("Parking mode started.");
-}
-
-// ============================================================================
-// MAIN LOOP
-// ============================================================================
-
-void loop()
-{
-    // Keep the gripper receiving servo pulses
-    // during both parking and maze operation.
+    // Keep software servo pulses active in every state
     updateGripper();
 
-    if (currentMode == PARKING_MODE)
-    {
-        parkingLoop();
-    }
-    else if (currentMode == MAZE_MODE)
-    {
-        mazeLoop();
-    }
-=======
-  }
-
-  enum Phase { APPROACH, FIND_EXIT_LINE, CARRY, DONE };
-  static Phase phase = APPROACH;
-
- 
-  constexpr int SQUARE_MIN_SENSORS = 6;
-  constexpr unsigned long SQUARE_CONFIRM_MS = 200;
-  constexpr unsigned long PICKUP_EXTRA_MS = 0;
-  constexpr unsigned long EXIT_SEARCH_MS = 1500;
-
-  static bool timingSquare = false;
-  static unsigned long squareStartMs = 0;
-  static unsigned long exitSearchStartMs = 0;
-
-  updateGripper();
-
-static unsigned long ultimaLeituraMs = 0;
-
-if (millis() - ultimaLeituraMs >= 250) {
-  ultimaLeituraMs = millis();
-
-  for (int i = 0; i < SENSOR_COUNT; ++i) {
-    if (i > 0) Serial.print('\t');
-    Serial.print(analogRead(lineSensors[i]));
-  }
-  Serial.println();
-}
-
-  if (phase == DONE) return;
-
-  int blackCount = 0;
-  bool centerBlack = false;
-
-  for (int i = 0; i < SENSOR_COUNT; ++i) {
-    int reading = analogRead(lineSensors[i]);
-    bool onBlack = BLACK_READS_LOW
-        ? reading < LINE_THRESHOLD
-        : reading > LINE_THRESHOLD;
-
-    if (onBlack) {
-      ++blackCount;
-      if (i == 3 || i == 4) centerBlack = true;
-    }
-  }
-
-  const unsigned long now = millis();
-  const bool wideBlack = blackCount >= SQUARE_MIN_SENSORS;
-
-  
-  if (phase == FIND_EXIT_LINE) {
-    if (centerBlack && blackCount <= 4) {
-      phase = CARRY;
-      followLine();
-    return;
-  }
-
-  if (wideBlack) {
-    if (!timingSquare) {
-      timingSquare = true;
-      squareStartMs = now;
+    switch (currentState) {
+        case STATE_WAIT_FOR_START:         handleWaitForStart();         break;
+        case STATE_CALIBRATE_ZEBRA:        handleCalibrateZebra();       break;
+        case STATE_APPROACH_PICKUP:        handleApproachPickup();       break;
+        case STATE_PICKUP_CLOSE:           handlePickupClose();          break;
+        case STATE_PICKUP_ADVANCE:         handlePickupAdvance();        break;
+        case STATE_PICKUP_TURN_LEFT:       handlePickupTurnLeft();       break;
+        case STATE_MAZE_FOLLOW:            handleMazeFollow();           break;
+        case STATE_MAZE_VERIFY_WIDE_BLACK: handleMazeVerifyWideBlack();  break;
+        case STATE_MAZE_VERIFY_BRANCH:     handleMazeVerifyBranch();     break;
+        case STATE_MAZE_PAUSE_BEFORE_TURN: handleMazePauseBeforeTurn();  break;
+        case STATE_MAZE_TURN:              handleMazeTurn();             break;
+        case STATE_RELEASE_AND_STOP:       handleReleaseAndStop();       break;
     }
 
-    waitWithGripper(PICKUP_EXTRA_MS);
-    setGripper(CLOSED);
-    waitWithGripper(GRIPPER_MOVE_MS);
-waitWithGripper(FORWARD_WT_MS);                                   
-
-Serial.println("Starting left turn");
-waitWithGripper(TURN_LEFT_MS);
-
-Serial.println("Turn ended - staying stopped");
-phase = DONE;
-return;
-  }
-
-  timingSquare = false;
-
-  if (phase == APPROACH) {
-  }
->>>>>>> f795cec3b7b532a158544ce4c679673b29333345
+    debugPrintSensorsIfEnabled();
 }
